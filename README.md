@@ -7,7 +7,7 @@ Built with Zephyr RTOS / nRF Connect SDK, using the Sensirion SHT40 sensor and Z
 ## Features
 
 - 🌡️ **Temperature & Humidity** — Sensirion SHT40 sensor (±0.2°C, ±1.8% RH accuracy)
-- 🔋 **Battery monitoring** — Real-time voltage/percentage via ADC (3× AA batteries)
+- 🔋 **Battery monitoring** — LiFePO4 1SxP voltage and estimated charge via ADC
 - 🐝 **Zigbee 3.0** — Sleepy end device with persistent network storage
 - ⏱️ **Power optimized** — 10-minute sensor reads, 18-hour battery reads
 - 🔘 **Reset button** — Short press: force read, Long press (5s): factory reset
@@ -32,7 +32,9 @@ Built with Zephyr RTOS / nRF Connect SDK, using the Sensirion SHT40 sensor and Z
 
 ### Battery Voltage Measurement
 
-The device measures battery voltage (3× AA in series, 3.0V–4.5V) using a permanently connected 100 kΩ / 100 kΩ voltage divider:
+Frostbee supports only **LiFePO4 1SxP** packs. Any number of parallel cells (for example, 1S1P or 1S2P) works without configuration. Parallel cells increase capacity while pack voltage stays at approximately 3.2 V nominal and up to 3.65 V fully charged, according to the cell specification.
+
+Use a protected pack with suitable overcharge, overdischarge and overcurrent protection. Check that the board power input accepts the entire pack voltage range, including full charge. The permanently connected 100 kΩ / 100 kΩ divider scales the ADC signal only:
 
 ```
 BAT+ ─── R1 (100kΩ) ─── [P0.29/ADC] ─┬─── R2 (100kΩ) ─── GND
@@ -43,6 +45,26 @@ BAT+ ─── R1 (100kΩ) ─── [P0.29/ADC] ─┬─── R2 (100kΩ) ─
 - **P0.02** is unused and is not involved in battery measurement
 - The divider remains connected between VBAT and GND, drawing approximately 16.5µA at 3.3V
 - ADC reads P0.29 whenever a battery measurement is requested
+
+### Estimated charge
+
+Both Zigbee battery attributes start at 0xFF (unknown) until a successful measurement. Voltage reports use 100 mV units. The firmware interpolates directly from measured pack millivolts using integer arithmetic, rounding down to half-percent units (0–200).
+
+| Pack voltage (mV) | Estimated charge |
+| ---: | ---: |
+| ≤ 2800 | 0% |
+| 2900 | 5% |
+| 3000 | 10% |
+| 3100 | 17.5% |
+| 3200 | 27.5% |
+| 3250 | 35% |
+| 3300 | 45% |
+| 3350 | 60% |
+| 3400 | 80% |
+| 3500 | 95% |
+| ≥ 3650 | 100% |
+
+LiFePO4 voltage changes little across much of the discharge cycle. Load, temperature and rest time can shift the estimate considerably. These conservative thresholds use closer spacing across the flat region and reserve the highest readings for charging voltages. The 2.80 V empty indication gives an early warning near the steep discharge knee. It does not disconnect the load or replace cell protection.
 
 ### Measurement Intervals
 

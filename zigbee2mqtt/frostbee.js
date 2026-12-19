@@ -14,20 +14,6 @@ const definition = {
             percentageReportingConfig: {min: 3600, max: 65000, change: 2},
             voltageReportingConfig: {min: 3600, max: 65000, change: 2},
         }),
-        m.enumLookup({
-            name: 'battery_type',
-            lookup: {'alkaline': 0, 'nimh': 1, 'lithium': 2, 'lifepo4': 3},
-            cluster: 'genPowerCfg',
-            attribute: {ID: 0xff01, type: 0x20},
-        }),
-        m.numeric({
-            name: 'battery_series_count',
-            cluster: 'genPowerCfg',
-            attribute: {ID: 0xff02, type: 0x20},
-            description: 'Number of batteries in series',
-            valueMin: 1,
-            valueMax: 4,
-        }),
         m.temperature({
             reporting: {min: 600, max: 3600, change: 10},
         }),
