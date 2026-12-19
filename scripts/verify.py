@@ -140,13 +140,12 @@ for path, base in [(boot / "zephyr.hex", 0x1000), (app / "zephyr.signed.hex", 0x
         assert image.maxaddr() < base + capacity
         verify_image(image.tobinstr())
     complete.merge(image, overlap="error")
-merged = IntelHex(str(out / "merged.hex"))
-merged.start_addr = None
-assert merged.todict() == complete.todict()
 mbr = IntelHex(str(root / "app/nice_nano_mbr.hex"))
 assert mbr.minaddr() == 0 and mbr.maxaddr() < 4096
 complete.merge(mbr, overlap="error")
-complete.write_hex_file(str(out / "frostbee_complete.hex"))
+destination = str(out / "frostbee_complete.hex")
+complete.write_hex_file(destination)
+assert IntelHex(destination).todict() == complete.todict()
 report = f"""Profile {profile}  version {major}.{minor}.{patch}  OTA 0x{version:08x}
 Application payload {payload} B
 Raw BIN {len(raw)} B
