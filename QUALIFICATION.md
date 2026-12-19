@@ -61,3 +61,44 @@ the previous firmware. These checks do not prove the entire binary ABI.
 The add-on's ZIGBEE_HAVE_SERIAL interface must remain linked for the
 archive's dump calls. It does not initialize UART with both async serial
 and binary logging off. Prod disables the Zephyr serial and USB stacks.
+
+## Measurements and evidence
+
+[Actions run 50551702028](https://github.com/kacpersledz/frostbee/actions/runs/50551702028)
+built commit cf3475f from clean directories. All counts below are bytes.
+The last column counts populated HEX bytes, including 2816 MBR bytes, and
+excludes erased gaps. Static RAM includes BSS and reserved stacks, and
+does not measure runtime high-water marks.
+
+| Profile | Payload | Raw BIN | Signed BIN | OTA | Static RAM | Signed headroom | Programmed |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| dev 0.9.6 | 344004 | 344516 | 344668 | 344753 | 63964 | 105892 | 399085 |
+| prod 0.9.6 | 293764 | 294276 | 294426 | 294511 | 49204 | 156134 | 348845 |
+| prod 0.9.7 | 293764 | 294276 | 294427 | 294512 | 49204 | 156133 | 348846 |
+
+All three loaders measured 51608 bytes and 33024 bytes of static RAM.
+The 512-byte header is included in raw BIN. ECDSA DER lengths vary even
+between signing the same payload for HEX and BIN. Each Zigbee wrapper
+adds 85 bytes. The two prod OTAs are 287.61 KiB each. Relative to the
+issue target, prod payload is 2368 bytes larger. The change to Nordic's
+plain ELF buffer definitions and immediate watchdog wake-up together
+added 2448 flash bytes and 128 RAM bytes over the preceding CI build.
+Keeping the previous ZBOSS thread stack adds 1792 bytes over the new
+default. Those two RAM deltas explain the 1920-byte difference. The
+loader is 40 bytes above target with the pinned board configuration and
+watchdog feeds. No buffer or fault protection cuts were used.
+
+The deployed channel mask is 0x07fff800. The add-on uses the Nordic
+802.15.4 driver directly with 20 RX buffers (previously 16). The old
+Zephyr IP packet pools are no longer part of that stack. The bootloader
+uses 112 sectors per slot. The linker flash budget is smaller than the
+signed slot capacity because it reserves signing overhead. The vector
+addresses are 0x1000 and 0x11200. IntelHex rejects overlap when reading
+each input and during the final merge. Only the MBR, loader and primary
+slot are populated.
+
+For these measurements the simulator used MCUboot
+`5d8736c1fd98959f9a607f59fe1a2d82c7e37bde`. The layout-specific run passed
+1302 upgrade and 1307 revert interruption points. The existing battery
+tests, all 16807 combinations of seven signed ADC boundary values, 100000
+seeded vectors and the mocked trial tests passed. No hardware was flashed.
