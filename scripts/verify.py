@@ -81,25 +81,35 @@ major, minor, revision, patch = struct.unpack_from("<BBHI", signed, 20)
 assert revision == 0 and patch <= 255
 version = major << 24 | minor << 16 | patch
 
-# Parse MCUboot TLVs independently of imgtool.
-pos = len(raw)
-magic, length = struct.unpack_from("<HH", signed, pos)
-assert magic == 0x6907 and pos + length == len(signed)
-pos += 4
-tlvs = {}
-while pos < len(signed):
-    tag, size = struct.unpack_from("<HH", signed, pos)
-    pos += 4
-    assert tag not in tlvs and pos + size <= len(signed)
-    tlvs[tag] = signed[pos:pos + size]
-    pos += size
 public = serialization.load_pem_private_key(key.read_bytes(), None).public_key()
 assert isinstance(public.curve, ec.SECP256R1)
 der = public.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
-assert der in loader and tlvs[1] == hashlib.sha256(der).digest()
-assert tlvs[0x10] == hashlib.sha256(signed[:len(raw)]).digest()
-public.verify(tlvs[0x22], signed[:len(raw)], ec.ECDSA(hashes.SHA256()))
+assert der in loader
 
+
+def verify_image(image):
+    # Zephyr signs BIN and HEX separately. ECDSA signatures can differ.
+    assert image[:len(raw)] == signed[:len(raw)]
+    assert len(image) <= capacity
+    # Parse MCUboot TLVs independently of imgtool.
+    pos = len(raw)
+    magic, length = struct.unpack_from("<HH", image, pos)
+    assert magic == 0x6907 and pos + length == len(image)
+    pos += 4
+    tlvs = {}
+    while pos < len(image):
+        tag, size = struct.unpack_from("<HH", image, pos)
+        pos += 4
+        assert tag not in tlvs and pos + size <= len(image)
+        tlvs[tag] = image[pos:pos + size]
+        pos += size
+    assert tlvs[1] == hashlib.sha256(der).digest()
+    assert tlvs[0x10] == hashlib.sha256(image[:len(raw)]).digest()
+    public.verify(tlvs[0x22], image[:len(raw)], ec.ECDSA(hashes.SHA256()))
+    return tlvs
+
+
+tlvs = verify_image(signed)
 ota_file, = out.glob("*.zigbee")
 ota = ota_file.read_bytes()
 assert struct.unpack_from("<IHHHHHI", ota) == (0x0BEEF11E, 256, 56, 0, 0x1234, 1, version)
@@ -112,12 +122,15 @@ assert ota[end:] == signed
 
 # Ignore only execution start metadata. IntelHex rejects duplicate data records.
 complete = IntelHex()
-for path, base, data in [(boot / "zephyr.hex", 0x1000, loader),
-                         (app / "zephyr.signed.hex", 0x11000, signed)]:
+for path, base in [(boot / "zephyr.hex", 0x1000), (app / "zephyr.signed.hex", 0x11000)]:
     image = IntelHex(str(path))
     image.start_addr = None
-    assert image.minaddr() == base and image.maxaddr() < base + len(data)
-    assert all(image[a] == data[a-base] for a in image.addresses())
+    assert image.minaddr() == base
+    if base == 0x1000:
+        assert image.maxaddr() < 0x11000 and image.tobinstr() == loader
+    else:
+        assert image.maxaddr() < base + capacity
+        verify_image(image.tobinstr())
     complete.merge(image, overlap="error")
 merged = IntelHex(str(out / "merged.hex"))
 merged.start_addr = None
