@@ -46,10 +46,11 @@ def inspect(folder, chosen, start, required, disabled=""):
     assert re.search(r"^FLASH\s+0x0*%x\s" % start, link_map, re.M | re.I)
     with (folder / "zephyr.elf").open("rb") as stream:
         elf = ELFFile(stream)
-        assert elf.get_section_by_name("rom_start")["sh_addr"] == start + (512 if folder == app else 0)
+        symbols = elf.get_section_by_name(".symtab")
+        vector, = symbols.get_symbol_by_name("_vector_start")
+        assert vector["st_value"] == start + (512 if folder == app else 0)
         if folder == app:
             # Strong overrides in the old firmware, also used with the new archive.
-            symbols = elf.get_section_by_name(".symtab")
             for name, size in {"gc_iobuf_pool": 4264, "gc_bufs_busy_bitmap": 4,
                                "gc_cb_q": 180, "gc_nwk_in_q": 28, "gc_aps_retrans": 30}.items():
                 symbol, = symbols.get_symbol_by_name(name)
