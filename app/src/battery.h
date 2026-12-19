@@ -3,6 +3,23 @@
 
 #include <stdint.h>
 
+static inline int32_t filtered_adc(const int16_t samples[5])
+{
+	int32_t sum = 0;
+	int16_t low = samples[0], high = samples[0];
+
+	for (int i = 0; i < 5; i++) {
+		sum += samples[i];
+		if (samples[i] < low) {
+			low = samples[i];
+		}
+		if (samples[i] > high) {
+			high = samples[i];
+		}
+	}
+	return (sum - low - high) / 3;
+}
+
 /* LiFePO4 1SxP pack voltage in mV and Zigbee half-percent units. */
 static inline uint8_t calculate_pct_from_lookup(int32_t mv)
 {

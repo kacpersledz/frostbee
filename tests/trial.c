@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: MIT
+#include <stddef.h>
+#define DT_NODE_EXISTS(x) 1
+#define IS_ENABLED(x) (x)
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <errno.h>
+#include <setjmp.h>
+
+typedef int16_t zb_int16_t;
+typedef uint16_t zb_uint16_t;
+typedef uint8_t zb_uint8_t, zb_bufid_t;
+struct k_timer;
+typedef struct {
+	int device_cb_id, status;
+	struct { struct { int upgrade_status; } ota_value_param; } cb_param;
+} zb_zcl_device_callback_param_t;
+
+static zb_zcl_device_callback_param_t mock_cb;
+static int running_image_confirmed, resets, writes, accepted, now, init_step, fail;
+static int sensor_error, adc_error, write_error, readback;
+static int temp, humidity, voltage = 32;
+static jmp_buf done;
+#define atomic_get(p) (*(p))
+#define atomic_set(p,v) (*(p) = (v))
+#define sys_reboot(...) (++resets)
+#define k_timer_stop(...)
+#define k_mutex_lock(...)
+#define k_mutex_unlock(...)
+#define k_uptime_get() now
+#define boot_write_img_confirmed() (writes++, write_error)
+#define boot_is_img_confirmed() readback
+#define LOG_INF(...)
+#define LOG_ERR(...)
+#define ZB_BUF_GET_PARAM(...) (&mock_cb)
+#define ZB_ZCL_OTA_UPGRADE_VALUE_CB_ID 1
+#define ZB_ZCL_OTA_UPGRADE_STATUS_BUSY 2
+#define RET_OK 0
+#define zigbee_fota_zcl_cb(...) (++accepted)
+#define k_work_init_delayable(...)
+#define device_is_ready(...) (++init_step != fail)
+#define adc_channel_setup(...) (++init_step == fail ? -1 : 0)
+#define button_init() (++init_step == fail ? -1 : 0)
+#define zigbee_fota_init(...) (++init_step == fail ? -1 : 0)
+#define clusters_attr_init()
+#define zb_set_ed_timeout(...)
+#define zigbee_configure_sleepy_behavior(...)
+#define ZB_ZCL_REGISTER_DEVICE_CB(...)
+#define ZB_AF_REGISTER_DEVICE_CTX(...)
+#define zigbee_enable()
+#define K_TIMEOUT_ABS_MS(ms) (ms)
+#define k_timer_start(t,ms,p) assert(ms == 65000)
+#define k_sleep(...) longjmp(done, 1)
+#define watchdog_feed() assert(false)
+
+static int read_sensor_once(int16_t *t, uint16_t *h)
+{
+	*t = temp;
+	*h = humidity;
+	return sensor_error;
+}
+
+static int read_battery_once(uint8_t *v, uint8_t *pct)
+{
+	*v = voltage;
+	*pct = 100;
+	return adc_error;
+}
+
+#define main startup
+#include "startup.h"
+#undef main
+
+static void reject(int expected_writes)
+{
+	resets = writes = 0;
+	check_trial(0);
+	assert(resets == 1 && writes == expected_writes && !running_image_confirmed);
+}
+
+int main(void)
+{
+	for (fail = 1; fail <= 5; fail++) {
+		init_step = resets = 0;
+		assert(startup() == -EIO && resets == 1 && !writes);
+	}
+	init_step = resets = 0;
+	if (!setjmp(done)) {
+		startup();
+		assert(false);
+	}
+	assert(!resets && init_step == 5 && !writes);
+	mock_cb.device_cb_id = 1;
+	ota_callback(0);
+	assert(mock_cb.cb_param.ota_value_param.upgrade_status == 2 && !accepted);
+	trial_timeout(NULL);
+	assert(resets == 1);
+
+	readback = 1;
+	sensor_error = -1; reject(0); sensor_error = 0;
+	adc_error = -1; reject(0); adc_error = 0;
+	voltage = 0; reject(0); voltage = 32;
+	humidity = 10001; reject(0); humidity = 10000;
+	temp = INT16_MIN; reject(0); temp = -4000;
+	now = 60000; reject(0); now = 59999;
+	write_error = -1; reject(1); write_error = 0;
+	readback = 0; reject(1); readback = 1;
+	resets = writes = 0;
+	check_trial(0);
+	check_trial(0);
+	trial_timeout(NULL);
+	ota_callback(0);
+	assert(!resets && writes == 1 && running_image_confirmed && accepted == 1);
+}

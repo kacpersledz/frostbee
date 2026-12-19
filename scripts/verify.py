@@ -1,0 +1,146 @@
+"""Check the signed sysbuild outputs and construct the initial SWD image."""
+import hashlib
+import re
+import struct
+import sys
+from pathlib import Path
+
+import cbor2
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from elftools.elf.elffile import ELFFile
+from intelhex import IntelHex
+
+if not __debug__:
+    raise RuntimeError("Run verification without Python optimization")
+
+root = Path(__file__).resolve().parents[1]
+out, profile, key = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3])
+app = out / "app/zephyr"
+boot = out / "mcuboot/zephyr"
+capacity = 450560
+layout = {
+    "nrf5_mbr": (0, 0x1000),
+    "boot_partition": (0x1000, 0x10000),
+    "slot0_partition": (0x11000, 0x70000),
+    "slot1_partition": (0x81000, 0x70000),
+    "zboss_nvram": (0xf1000, 0x8000),
+    "zboss_product_config": (0xf9000, 0x7000),
+}
+
+
+def inspect(folder, chosen, start, required, disabled=""):
+    cfg = dict(re.findall(r"^CONFIG_(\w+)=(.*)$", (folder / ".config").read_text(), re.M))
+    for name in ("LTO SIZE_OPTIMIZATIONS " + required).split():
+        assert cfg.get(name) == "y", name
+    for name in disabled.split():
+        assert cfg.get(name) != "y", name
+    dts = (folder / "zephyr.dts").read_text()
+    assert f"zephyr,code-partition = &{chosen};" in dts
+    for name, pair in layout.items():
+        node = dts.split(name + ": partition@")[1].split("};")[0]
+        reg = re.search(r"reg = <([^>]+)>", node)[1].split()
+        assert tuple(int(n, 0) for n in reg) == pair, name
+
+    link_map = (folder / "zephyr.map").read_text()
+    assert re.search(r"^FLASH\s+0x0*%x\s" % start, link_map, re.M | re.I)
+    with (folder / "zephyr.elf").open("rb") as stream:
+        elf = ELFFile(stream)
+        assert elf.get_section_by_name("rom_start")["sh_addr"] == start + (512 if folder == app else 0)
+        ram = max(s["sh_addr"] + s["sh_size"] for s in elf.iter_sections()
+                  if s["sh_flags"] & 2 and 0x20000000 <= s["sh_addr"] < 0x20040000)
+    return cfg, ram - 0x20000000
+
+
+_, boot_ram = inspect(boot, "boot_partition", 0x1000,
+    "BOOT_SWAP_USING_MOVE BOOT_VALIDATE_SLOT0 BOOT_SIGNATURE_TYPE_ECDSA_P256 "
+    "BOOT_SERIAL_CDC_ACM BOOT_SERIAL_ENTRANCE_GPIO BOOT_WATCHDOG_FEED "
+    "BOOT_WATCHDOG_FEED_NRFX_WDT FPROTECT", "DISABLE_FLASH_PATCH BOOT_VALIDATE_SLOT0_ONCE")
+diagnostics = "LOG SERIAL CONSOLE UART_CONSOLE USB_DEVICE_STACK_NEXT USBD_CDC_ACM_CLASS CDC_ACM_SERIAL_INITIALIZE_AT_BOOT"
+cfg, ram = inspect(app, "slot0_partition", 0x11000,
+    "FPU ZBOSS_PREBUILT_STACK_LTO ZBOSS_RESET_ON_ASSERT ZIGBEE_PRO_CORE_BEHAVIOR_R22 "
+    "ZIGBEE_ROLE_END_DEVICE ZIGBEE_CHANNEL_SELECTION_MODE_MULTI MCUBOOT_BOOTLOADER_MODE_SWAP_USING_MOVE "
+    + (diagnostics if profile == "dev" else ""),
+    "ZIGBEE_FOTA_DOWNLOAD_RESUME DFU_MULTI_IMAGE_SAVE_PROGRESS DFU_TARGET_STREAM_SAVE_PROGRESS "
+    + (diagnostics + " USB_DEVICE_STACK USB_CDC_ACM PRINTK BOOT_BANNER NCS_BOOT_BANNER CBPRINTF_FP_SUPPORT"
+       if profile == "prod" else ""))
+for name, minimum in dict(MAIN_STACK_SIZE=4096, SYSTEM_WORKQUEUE_STACK_SIZE=2048,
+                          HEAP_MEM_POOL_SIZE=4096, ZBOSS_DEFAULT_THREAD_STACK_SIZE=5120,
+                          NRF_802154_RX_BUFFERS=16).items():
+    assert int(cfg[name]) >= minimum, name
+assert cfg["ZIGBEE_FOTA_ENDPOINT"] == "10" and cfg["ZIGBEE_FOTA_DATA_BLOCK_SIZE"] == "64"
+
+raw = (app / "zephyr.bin").read_bytes()
+signed = (app / "zephyr.signed.bin").read_bytes()
+loader = (boot / "zephyr.bin").read_bytes()
+assert len(signed) <= capacity and len(loader) <= 65536
+magic, header, protected, payload = struct.unpack_from("<I4xHHI", signed)
+assert (magic, header, protected) == (0x96F3B83D, 512, 0)
+assert len(raw) == payload + header and raw[header:] == signed[header:len(raw)]
+major, minor, revision, patch = struct.unpack_from("<BBHI", signed, 20)
+assert revision == 0 and patch <= 255
+version = major << 24 | minor << 16 | patch
+
+# Parse MCUboot TLVs independently of imgtool.
+pos = len(raw)
+magic, length = struct.unpack_from("<HH", signed, pos)
+assert magic == 0x6907 and pos + length == len(signed)
+pos += 4
+tlvs = {}
+while pos < len(signed):
+    tag, size = struct.unpack_from("<HH", signed, pos)
+    pos += 4
+    assert tag not in tlvs and pos + size <= len(signed)
+    tlvs[tag] = signed[pos:pos + size]
+    pos += size
+public = serialization.load_pem_private_key(key.read_bytes(), None).public_key()
+assert isinstance(public.curve, ec.SECP256R1)
+der = public.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+assert der in loader and tlvs[1] == hashlib.sha256(der).digest()
+assert tlvs[0x10] == hashlib.sha256(signed[:len(raw)]).digest()
+public.verify(tlvs[0x22], signed[:len(raw)], ec.ECDSA(hashes.SHA256()))
+
+ota_file, = out.glob("*.zigbee")
+ota = ota_file.read_bytes()
+assert struct.unpack_from("<IHHHHHI", ota) == (0x0BEEF11E, 256, 56, 0, 0x1234, 1, version)
+assert int(ota_file.name.split("-")[2], 16) == version
+assert struct.unpack_from("<IHI", ota, 52) == (len(ota), 0, len(ota) - 62)
+assert ota[62:] == (out / "dfu_multi_image.bin").read_bytes()
+end = 64 + struct.unpack_from("<H", ota, 62)[0]
+assert cbor2.loads(ota[64:end]) == {"img": [{"id": 0, "size": len(signed)}]}
+assert ota[end:] == signed
+
+# Ignore only execution start metadata. IntelHex rejects duplicate data records.
+complete = IntelHex()
+for path, base, data in [(boot / "zephyr.hex", 0x1000, loader),
+                         (app / "zephyr.signed.hex", 0x11000, signed)]:
+    image = IntelHex(str(path))
+    image.start_addr = None
+    assert image.minaddr() == base and image.maxaddr() < base + len(data)
+    assert all(image[a] == data[a-base] for a in image.addresses())
+    complete.merge(image, overlap="error")
+merged = IntelHex(str(out / "merged.hex"))
+merged.start_addr = None
+assert merged.todict() == complete.todict()
+mbr = IntelHex(str(root / "app/nice_nano_mbr.hex"))
+assert mbr.minaddr() == 0 and mbr.maxaddr() < 4096
+complete.merge(mbr, overlap="error")
+complete.write_hex_file(str(out / "frostbee_complete.hex"))
+report = f"""Profile {profile}  version {major}.{minor}.{patch}  OTA 0x{version:08x}
+Application payload {payload} B
+Raw BIN {len(raw)} B
+Signed BIN {len(signed)} B
+Free signed capacity {capacity-len(signed)} of {capacity} B
+OTA {len(ota)} B ({len(ota)/1024:.2f} KiB)
+Static RAM {ram} B
+MCUboot BIN {len(loader)} B
+MCUboot static RAM {boot_ram} B
+Programmed flash including MBR {len(complete)} B
+Segments (exclusive ends) {[(hex(a), hex(b)) for a,b in complete.segments()]}
+Key SHA256 {tlvs[1].hex()}
+Signed region SHA256 {tlvs[0x10].hex()}
+"""
+print(report)
+(out / "size.txt").write_text(report)
+if profile == "prod" and len(ota) >= 300 * 1024:
+    raise ValueError("Production OTA exceeds size budget")

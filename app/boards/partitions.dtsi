@@ -1,0 +1,37 @@
+/delete-node/ &slot0_partition;
+/delete-node/ &slot1_partition;
+/delete-node/ &storage_partition;
+
+&boot_partition {
+	reg = <0x1000 0x10000>;
+};
+
+&flash0 {
+	partitions {
+		nrf5_mbr: partition@0 {
+			compatible = "zephyr,mapped-partition";
+			label = "nrf5-mbr";
+			reg = <0x0 0x1000>;
+		};
+		slot0_partition: partition@11000 {
+			compatible = "zephyr,mapped-partition";
+			label = "image-0";
+			reg = <0x11000 0x70000>;
+		};
+		slot1_partition: partition@81000 {
+			compatible = "zephyr,mapped-partition";
+			label = "image-1";
+			reg = <0x81000 0x70000>;
+		};
+		zboss_nvram: partition@f1000 {
+			compatible = "zephyr,mapped-partition";
+			label = "zboss-nvram";
+			reg = <0xf1000 0x8000>;
+		};
+		zboss_product_config: partition@f9000 {
+			compatible = "zephyr,mapped-partition";
+			label = "zboss-product-config";
+			reg = <0xf9000 0x7000>;
+		};
+	};
+};

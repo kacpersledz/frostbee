@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+profile=${1:?dev or prod}
+case $profile in dev|prod) ;; *) exit 2;; esac
+out=$(realpath -m "${2:-build-$profile}")
+key=$(realpath -e "${SIGNING_KEY:?Set SIGNING_KEY to an ECDSA P-256 PEM}")
+# Add-on 1.4.1 packs four bytes. Keep the deployed patch in the low byte.
+version=0.0.0+0
+if [[ -f $root/app/VERSION ]]; then
+    field() { awk -v key="$1" '$1 == key { print $3 }' "$root/app/VERSION"; }
+    [[ $(field VERSION_TWEAK) == 0 ]]
+    version="$(field VERSION_MAJOR).$(field VERSION_MINOR).0+$(field PATCHLEVEL)"
+fi
+cd "${SDK_DIR:?Set SDK_DIR to the west workspace}"
+west build -p always --sysbuild -b nrf52840dongle/nrf52840 -d "$out" "$root/app" -- \
+    -Dapp_CONFIG_MCUBOOT_IMGTOOL_SIGN_VERSION="\"$version\"" \
+    -Dapp_EXTRA_CONF_FILE="$root/app/$profile.conf" \
+    -DSB_CONFIG_BOOT_SIGNATURE_KEY_FILE="\"$key\""
+python3 "$root/scripts/verify.py" "$out" "$profile" "$key"
