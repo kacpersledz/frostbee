@@ -4,7 +4,6 @@
  * SPDX-License-Identifier: MIT
  */
 
-#include <stdlib.h>
 #include <errno.h>
 #include <zephyr/device.h>
 #include <zephyr/drivers/adc.h>
@@ -14,7 +13,6 @@
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/sys/reboot.h>
-#include "watchdog.h"
 #include <zephyr/dfu/mcuboot.h>
 
 #if __has_include(<zephyr/app_version.h>)
@@ -40,9 +38,9 @@ extern zb_af_endpoint_desc_t zigbee_fota_client_ep;
 #endif
 #endif
 
-#include "zb_mem_config_custom.h"
 #include "zb_frostbee.h"
 #include "battery.h"
+#include "watchdog.h"
 
 LOG_MODULE_REGISTER(frostbee, LOG_LEVEL_INF);
 
@@ -953,6 +951,7 @@ static void trial_timeout(struct k_timer *timer)
 }
 
 K_TIMER_DEFINE(trial_timer, trial_timeout, NULL);
+K_SEM_DEFINE(trial_passed, 0, 1);
 
 /* Only queued after initialization and ZBOSS SKIP_STARTUP handling. */
 static void check_trial(zb_uint8_t param)
@@ -982,6 +981,7 @@ static void check_trial(zb_uint8_t param)
 	}
 	atomic_set(&running_image_confirmed, 1);
 	k_timer_stop(&trial_timer);
+	k_sem_give(&trial_passed);
 	LOG_INF("Local trial checks passed, image confirmed");
 }
 
@@ -1473,7 +1473,6 @@ static int initialize(void)
 
 	ZB_AF_REGISTER_DEVICE_CTX(&frostbee_ctx);
 
-
 	zigbee_enable();
 
 	LOG_INF("Zigbee enabled (%s, sensor=%us battery=%us)",
@@ -1493,10 +1492,12 @@ int main(void)
 		return -EIO;
 	}
 
+	/* Wake immediately even for a late success on an inherited watchdog. */
+	while (!atomic_get(&running_image_confirmed)) {
+		k_sem_take(&trial_passed, K_FOREVER);
+	}
 	while (1) {
+		watchdog_feed();
 		k_sleep(K_SECONDS(50));
-		if (atomic_get(&running_image_confirmed)) {
-			watchdog_feed();
-		}
 	}
 }

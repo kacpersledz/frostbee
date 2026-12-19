@@ -48,3 +48,16 @@ It does not model torn writes inside a flash operation or target CC310.
   FPROTECT is enabled. The flash patch warning remains because disabling
   FPB writes UICR and disables hardware breakpoints. Review provisioning
   and physical attack exposure before production use.
+
+## ZBOSS memory and diagnostics
+
+With the storage definitions in main.c the LTO linker reported symbol
+size changes between weak archive buffers and the application's strong
+overrides. Following the v1.4.1 light_switch sample, only the storage
+translation unit uses plain ELF. Application code and the prebuilt stack
+retain LTO. The verifier checks the final pool (4264 bytes), bitmap (4),
+callback queue (180), NWK queue (28) and APS retransmit table (30) against
+the previous firmware. These checks do not prove the entire binary ABI.
+The add-on's ZIGBEE_HAVE_SERIAL interface must remain linked for the
+archive's dump calls. It does not initialize UART with both async serial
+and binary logging off. Prod disables the Zephyr serial and USB stacks.

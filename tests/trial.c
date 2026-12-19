@@ -51,7 +51,9 @@ static jmp_buf done;
 #define zigbee_enable()
 #define K_TIMEOUT_ABS_MS(ms) (ms)
 #define k_timer_start(t,ms,p) assert(ms == 65000)
-#define k_sleep(...) longjmp(done, 1)
+#define k_sem_take(...) longjmp(done, 1)
+#define k_sem_give(...) assert(running_image_confirmed)
+#define k_sleep(...) assert(false)
 #define watchdog_feed() assert(false)
 
 static int read_sensor_once(int16_t *t, uint16_t *h)
@@ -71,6 +73,22 @@ static int read_battery_once(uint8_t *v, uint8_t *pct)
 #define main startup
 #include "startup.h"
 #undef main
+
+static void (*scheduled)(zb_uint8_t);
+
+static void skip_startup(int status, int handler_result, int queue_result)
+{
+	int default_ret;
+	bool handled = false;
+#define ZB_ZDO_SIGNAL_SKIP_STARTUP 1
+#define zigbee_default_signal_handler(id) (handled = true, handler_result)
+#define ZB_SCHEDULE_APP_CALLBACK(fn, arg) (assert(handled), scheduled = (fn), queue_result)
+#define ZB_ERROR_CHECK(ret) assert(ret == RET_OK)
+	switch (ZB_ZDO_SIGNAL_SKIP_STARTUP) {
+#include "skip.h"
+	}
+	assert(handled);
+}
 
 static void reject(int expected_writes)
 {
@@ -96,6 +114,13 @@ int main(void)
 	assert(mock_cb.cb_param.ota_value_param.upgrade_status == 2 && !accepted);
 	trial_timeout(NULL);
 	assert(resets == 1);
+	skip_startup(-1, 0, 0);
+	assert(resets == 2 && !scheduled);
+	skip_startup(0, 0, -1);
+	assert(resets == 3 && !writes);
+	scheduled = NULL;
+	skip_startup(0, 0, 0);
+	assert(scheduled == check_trial && !writes);
 
 	readback = 1;
 	sensor_error = -1; reject(0); sensor_error = 0;
@@ -107,7 +132,7 @@ int main(void)
 	write_error = -1; reject(1); write_error = 0;
 	readback = 0; reject(1); readback = 1;
 	resets = writes = 0;
-	check_trial(0);
+	scheduled(0);
 	check_trial(0);
 	trial_timeout(NULL);
 	ota_callback(0);

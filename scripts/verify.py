@@ -47,6 +47,13 @@ def inspect(folder, chosen, start, required, disabled=""):
     with (folder / "zephyr.elf").open("rb") as stream:
         elf = ELFFile(stream)
         assert elf.get_section_by_name("rom_start")["sh_addr"] == start + (512 if folder == app else 0)
+        if folder == app:
+            # Strong overrides in the old firmware, also used with the new archive.
+            symbols = elf.get_section_by_name(".symtab")
+            for name, size in {"gc_iobuf_pool": 4264, "gc_bufs_busy_bitmap": 4,
+                               "gc_cb_q": 180, "gc_nwk_in_q": 28, "gc_aps_retrans": 30}.items():
+                symbol, = symbols.get_symbol_by_name(name)
+                assert symbol["st_size"] == size and symbol["st_info"]["bind"] != "STB_WEAK", name
         ram = max(s["sh_addr"] + s["sh_size"] for s in elf.iter_sections()
                   if s["sh_flags"] & 2 and 0x20000000 <= s["sh_addr"] < 0x20040000)
     return cfg, ram - 0x20000000
