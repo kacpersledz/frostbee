@@ -45,6 +45,7 @@ extern zb_af_endpoint_desc_t zigbee_fota_client_ep;
 
 #include "zb_mem_config_custom.h"
 #include "zb_frostbee.h"
+#include "battery.h"
 
 LOG_MODULE_REGISTER(frostbee, LOG_LEVEL_INF);
 
@@ -79,8 +80,6 @@ LOG_MODULE_REGISTER(frostbee, LOG_LEVEL_INF);
 struct zb_device_ctx {
 	zb_zcl_basic_attrs_ext_t basic_attr;
 	zb_zcl_identify_attrs_t identify_attr;
-	zb_uint8_t battery_type;         /* ID 0xff01 */
-    zb_uint8_t battery_series_count; /* ID 0xff02 */
 	zb_uint8_t battery_voltage;
 	zb_uint8_t battery_percentage;
 	zb_int16_t temp_measure_value;
@@ -219,20 +218,6 @@ static zb_zcl_attr_t power_config_attr_list[] = {
 		(void *)&dev_ctx.battery_percentage
 	},
 	{
-        0xff01, // Battery Type
-        ZB_ZCL_ATTR_TYPE_U8,
-        ZB_ZCL_ATTR_ACCESS_READ_WRITE,
-        ZB_ZCL_NON_MANUFACTURER_SPECIFIC,
-        (void *)&dev_ctx.battery_type
-    },
-    {
-        0xff02, // Series Count
-        ZB_ZCL_ATTR_TYPE_U8,
-        ZB_ZCL_ATTR_ACCESS_READ_WRITE,
-        ZB_ZCL_NON_MANUFACTURER_SPECIFIC,
-        (void *)&dev_ctx.battery_series_count
-    },
-	{
 		ZB_ZCL_NULL_ID,
 		0,
 		0,
@@ -302,8 +287,8 @@ static void clusters_attr_init(void)
 
 	dev_ctx.identify_attr.identify_time = ZB_ZCL_IDENTIFY_IDENTIFY_TIME_DEFAULT_VALUE;
 
-	dev_ctx.battery_voltage = 45;
-	dev_ctx.battery_percentage = 200;
+	dev_ctx.battery_voltage = 0xff;
+	dev_ctx.battery_percentage = 0xff;
 	dev_ctx.temp_measure_value = ZB_ZCL_ATTR_TEMP_MEASUREMENT_VALUE_UNKNOWN;
 	dev_ctx.temp_min_value = FROSTBEE_TEMP_MIN_VALUE;
 	dev_ctx.temp_max_value = FROSTBEE_TEMP_MAX_VALUE;
@@ -311,9 +296,6 @@ static void clusters_attr_init(void)
 	dev_ctx.hum_measure_value = ZB_ZCL_ATTR_REL_HUMIDITY_MEASUREMENT_VALUE_UNKNOWN;
 	dev_ctx.hum_min_value = FROSTBEE_HUM_MIN_VALUE;
 	dev_ctx.hum_max_value = FROSTBEE_HUM_MAX_VALUE;
-
-	dev_ctx.battery_type = BATTERY_TYPE_ALKALINE;
-    dev_ctx.battery_series_count = 2;
 }
 
 static int read_sensor_once(zb_int16_t *temp_centi, zb_uint16_t *hum_centi)
@@ -353,43 +335,6 @@ static int read_sensor_once(zb_int16_t *temp_centi, zb_uint16_t *hum_centi)
 	return 0;
 }
 
-static zb_uint8_t interpolate(int32_t x, int32_t x_low, int32_t y_low, int32_t x_high, int32_t y_high) {
-    if (x <= x_low) return y_low;
-    if (x >= x_high) return y_high;
-
-    return (zb_uint8_t)(y_low + (y_high - y_low) * (x - x_low) / (x_high - x_low));
-}
-
-static zb_uint8_t calculate_pct_from_lookup(int32_t mv, zb_uint8_t type) {
-    if (type == BATTERY_TYPE_LITHIUM) {
-        if (mv >= 1700) return 200;
-        if (mv >= 1600) return interpolate(mv, 1600, 190, 1700, 200);
-        if (mv >= 1500) return interpolate(mv, 1500, 170, 1600, 190);
-        if (mv >= 1400) return interpolate(mv, 1400, 140, 1500, 170);
-        if (mv >= 1300) return interpolate(mv, 1300, 90, 1400, 140);
-        if (mv >= 1200) return interpolate(mv, 1200, 20, 1300, 90);
-        return 0;
-    } else if (type == BATTERY_TYPE_NIMH) {
-        if (mv >= 1400) return 200;
-        if (mv >= 1300) return interpolate(mv, 1300, 180, 1400, 200);
-        if (mv >= 1250) return interpolate(mv, 1250, 150, 1300, 180);
-        if (mv >= 1200) return interpolate(mv, 1200, 120, 1250, 150);
-        if (mv >= 1150) return interpolate(mv, 1150, 80, 1200, 120);
-        if (mv >= 1100) return interpolate(mv, 1100, 30, 1150, 80);
-        if (mv >= 1000) return interpolate(mv, 1000, 0, 1100, 30);
-        return 0;
-    } else { // Alkaline
-        if (mv >= 1600) return 200;
-        if (mv >= 1500) return interpolate(mv, 1500, 180, 1600, 200);
-        if (mv >= 1400) return interpolate(mv, 1400, 150, 1500, 180);
-        if (mv >= 1300) return interpolate(mv, 1300, 110, 1400, 150);
-        if (mv >= 1200) return interpolate(mv, 1200, 70, 1300, 110);
-        if (mv >= 1100) return interpolate(mv, 1100, 30, 1200, 70);
-        if (mv >= 1000) return interpolate(mv, 1000, 0, 1100, 30);
-        return 0;
-    }
-}
-
 static int read_battery_once(zb_uint8_t *battery_zcl, zb_uint8_t *battery_pct_zcl)
 {
 	int ret;
@@ -420,14 +365,7 @@ static int read_battery_once(zb_uint8_t *battery_zcl, zb_uint8_t *battery_pct_zc
 	battery_mv = adc_mv * VDIV_FACTOR;
 	*battery_zcl = (zb_uint8_t)((battery_mv + 50) / 100);
 
-    uint8_t series_count = dev_ctx.battery_series_count;
-    if (series_count < 1 || series_count > 4) {
-        LOG_WRN("Series count %u out of range (1-4). Defaulting to 1.", series_count);
-        series_count = 1;
-    }
-
-    int32_t mv_per_cell = battery_mv / series_count;
-    *battery_pct_zcl = calculate_pct_from_lookup(mv_per_cell, dev_ctx.battery_type);
+	*battery_pct_zcl = calculate_pct_from_lookup(battery_mv);
 
 	LOG_INF("Battery: %d mV (ZCL=%u), %u%% (ZCL=%u)",
 		battery_mv, *battery_zcl, *battery_pct_zcl / 2, *battery_pct_zcl);
@@ -615,12 +553,6 @@ static void measurement_update(void)
 {
 	(void)sensor_report();
 	(void)battery_report();
-}
-
-static void measurement_now_cb(zb_uint8_t param)
-{
-	ARG_UNUSED(param);
-	measurement_update();
 }
 
 static void button_report_log_counters(void)
@@ -1445,38 +1377,6 @@ void zboss_signal_handler(zb_bufid_t bufid)
 	}
 }
 
-static void frostbee_zcl_cb(zb_uint8_t param)
-{
-    zb_zcl_device_callback_param_t *device_cb_param =
-        ZB_BUF_GET_PARAM(param, zb_zcl_device_callback_param_t);
-
-    /* Check if an attribute was written to over-the-air */
-    if (device_cb_param->device_cb_id == ZB_ZCL_SET_ATTR_VALUE_CB_ID) {
-        zb_zcl_set_attr_value_param_t *set_attr_param =
-            &device_cb_param->cb_param.set_attr_value_param;
-
-        /* Check if the write was to our Power Config cluster */
-        if (set_attr_param->cluster_id == ZB_ZCL_CLUSTER_ID_POWER_CONFIG) {
-
-            /* If it's our Battery Type or Series Count */
-            if (set_attr_param->attr_id == 0xff01 || set_attr_param->attr_id == 0xff02) {
-                LOG_INF("Battery configuration changed (Attr: 0x%04x). Recalculating...",
-                        set_attr_param->attr_id);
-
-                /* Recalculate local measurement attributes in ZBOSS context.
-                 * Explicit button-report sequencing is intentionally separate.
-                 */
-                ZB_SCHEDULE_APP_CALLBACK(measurement_now_cb, 0);
-            }
-        }
-    }
-
-#if IS_ENABLED(CONFIG_ZIGBEE_FOTA)
-    /* Ensure FOTA callback still gets processed if FOTA is enabled */
-    zigbee_fota_zcl_cb(param);
-#endif
-}
-
 int main(void)
 {
 	int ret;
@@ -1521,10 +1421,8 @@ int main(void)
 		LOG_ERR("zigbee_fota_init failed: %d", ret);
 		return ret;
 	}
+	ZB_ZCL_REGISTER_DEVICE_CB(zigbee_fota_zcl_cb);
 #endif
-
-    /* Register our custom callback to handle attribute writes */
-    ZB_ZCL_REGISTER_DEVICE_CB(frostbee_zcl_cb);
 
 	ZB_AF_REGISTER_DEVICE_CTX(&frostbee_ctx);
 	running_image_confirmed = boot_is_img_confirmed();
