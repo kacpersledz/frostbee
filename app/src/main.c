@@ -7,6 +7,7 @@
 #include <errno.h>
 #include <zephyr/device.h>
 #include <zephyr/drivers/adc.h>
+#include <zephyr/dt-bindings/adc/nrf-saadc.h>
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/sensor.h>
 #include <zephyr/drivers/uart.h>
@@ -168,7 +169,7 @@ static struct adc_channel_cfg adc_cfg = {
 	.reference = ADC_REF_INTERNAL,
 	.acquisition_time = ADC_ACQ_TIME_DEFAULT,
 	.channel_id = ADC_CHANNEL_ID,
-	.input_positive = SAADC_CH_PSELP_PSELP_AnalogInput5,
+	.input_positive = NRF_SAADC_AIN5,
 };
 
 static int16_t adc_sample_buffer;
