@@ -6,7 +6,7 @@ permissions:
   contents: read
 
 jobs:
-  qualification:
+  dev:
     runs-on: ubuntu-24.04
     env:
       SDK_DIR: ${{ github.workspace }}/sdk
@@ -21,27 +21,15 @@ jobs:
           python-version: '3.12'
       - run: sh repo/tests/battery.sh && sh repo/tests/trial.sh
       - run: repo/scripts/setup
-      - name: Build nonproduction qualification set with a unique key per run
-        run: |
-          export SIGNING_KEY="$RUNNER_TEMP/qualification.pem"
-          openssl ecparam -name prime256v1 -genkey -noout -out "$SIGNING_KEY"
-          for patch in 6 7; do
-            printf 'VERSION_MAJOR = 0\nVERSION_MINOR = 9\nPATCHLEVEL = %s\nVERSION_TWEAK = 0\n' "$patch" > repo/app/VERSION
-            for profile in prod dev; do
-              if [[ $profile == dev && $patch == 7 ]]; then continue; fi
-              repo/scripts/build "$profile" build
-              dest="$profile/0.9.$patch"
-              mkdir -p "$dest"
-              cp build/{frostbee_complete.hex,app/zephyr/zephyr.signed.bin,*.zigbee,size.txt} "$dest/"
-            done
-          done
+      - run: repo/scripts/build dev build
+        env:
+          MCUBOOT_SIGNING_KEY: ${{ secrets.MCUBOOT_SIGNING_KEY }}
       - uses: actions/upload-artifact@v4
         with:
           name: frostbee-dev-NONPRODUCTION-${{ github.sha }}
-          path: dev/
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        with:
-          name: frostbee-prod-NONPRODUCTION-${{ github.sha }}
-          path: prod/
+          path: |
+            build/frostbee_complete.hex
+            build/app/zephyr/zephyr.signed.bin
+            build/*.zigbee
+            build/size.txt
           if-no-files-found: error

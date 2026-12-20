@@ -38,14 +38,21 @@ fn sweep(start: &SimMultiFlash, areas: &AreaDesc, expected: &[u8]) {
     }
 }
 
+fn flash_image(path: &str) -> Vec<u8> {
+    let mut image = std::fs::read(path).unwrap();
+    // ECDSA signatures vary in length. Complete the last flash word with erased bytes.
+    image.resize((image.len() + 3) & !3, 0xff);
+    image
+}
+
 fn main() {
     let mut dev = SimFlash::new(vec![4096; 256], 4, 0xff);
     let mut areas = AreaDesc::new();
     areas.add_flash_sectors(0, &dev);
     areas.add_image(PRIMARY, SIZE, FlashId::Image0, 0);
     areas.add_image(SECONDARY, SIZE, FlashId::Image1, 0);
-    let old = std::fs::read("old.bin").unwrap();
-    let new = std::fs::read("new.bin").unwrap();
+    let old = flash_image("old.bin");
+    let new = flash_image("new.bin");
     dev.write(PRIMARY, &old).unwrap();
     let mut f = SimMultiFlash::new();
     f.insert(0, dev);

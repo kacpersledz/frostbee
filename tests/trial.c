@@ -18,14 +18,16 @@ typedef struct {
 } zb_zcl_device_callback_param_t;
 
 static zb_zcl_device_callback_param_t mock_cb;
+enum { ADC_READY = 1, ADC_SETUP, SENSOR_READY, BUTTON_INIT, FOTA_INIT, NO_FAILURE };
 static int running_image_confirmed, resets, writes, accepted, now, init_step, fail;
+static bool armed;
 static int sensor_error, adc_error, write_error, readback;
 static int temp, humidity, voltage = 32;
 static jmp_buf done;
 #define atomic_get(p) (*(p))
 #define atomic_set(p,v) (*(p) = (v))
 #define sys_reboot(...) (++resets)
-#define k_timer_stop(...)
+#define k_timer_stop(...) do { assert(armed); armed = false; } while (0)
 #define k_mutex_lock(...)
 #define k_mutex_unlock(...)
 #define k_uptime_get() now
@@ -50,11 +52,10 @@ static jmp_buf done;
 #define ZB_AF_REGISTER_DEVICE_CTX(...)
 #define zigbee_enable()
 #define K_TIMEOUT_ABS_MS(ms) (ms)
-#define k_timer_start(t,ms,p) assert(ms == 65000)
-#define k_sem_take(...) longjmp(done, 1)
-#define k_sem_give(...) assert(running_image_confirmed)
-#define k_sleep(...) assert(false)
-#define watchdog_feed() assert(false)
+#define K_FOREVER -1
+#define K_NO_WAIT 0
+#define k_timer_start(t,ms,p) do { assert(!armed && ms == 65000 && p == K_NO_WAIT); armed = true; } while (0)
+#define k_sleep(duration) do { assert(duration == K_FOREVER); longjmp(done, 1); } while (0)
 
 static int read_sensor_once(int16_t *t, uint16_t *h)
 {
@@ -99,16 +100,37 @@ static void reject(int expected_writes)
 
 int main(void)
 {
-	for (fail = 1; fail <= 5; fail++) {
+	for (fail = ADC_READY; fail <= FOTA_INIT; fail++) {
 		init_step = resets = 0;
-		assert(startup() == -EIO && resets == 1 && !writes);
+		armed = false;
+		assert(startup() < 0 && armed && resets == 1 && !writes);
 	}
+	readback = 1;
+	for (fail = ADC_READY; fail <= NO_FAILURE; fail++) {
+		init_step = resets = 0;
+		armed = false;
+		if (fail == BUTTON_INIT || fail == NO_FAILURE) {
+			/* Button failure and healthy confirmed startup both reach sleep. */
+			if (!setjmp(done)) {
+				startup();
+				assert(false);
+			}
+			assert(init_step == FOTA_INIT);
+		} else {
+			assert(startup() < 0);
+		}
+		skip_startup(0, 0, 0);
+		trial_timeout(NULL);
+		assert(!armed && !resets && !writes && !scheduled);
+	}
+	readback = fail = 0;
+	armed = false;
 	init_step = resets = 0;
 	if (!setjmp(done)) {
 		startup();
 		assert(false);
 	}
-	assert(!resets && init_step == 5 && !writes);
+	assert(armed && !resets && init_step == FOTA_INIT && !writes);
 	mock_cb.device_cb_id = 1;
 	ota_callback(0);
 	assert(mock_cb.cb_param.ota_value_param.upgrade_status == 2 && !accepted);
@@ -136,5 +158,5 @@ int main(void)
 	check_trial(0);
 	trial_timeout(NULL);
 	ota_callback(0);
-	assert(!resets && writes == 1 && running_image_confirmed && accepted == 1);
+	assert(!armed && !resets && writes == 1 && running_image_confirmed && accepted == 1);
 }

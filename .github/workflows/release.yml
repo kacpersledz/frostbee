@@ -5,19 +5,9 @@ name: Release
 # Builds firmware with the proper semver, creates a Zigbee OTA file, and
 # publishes a GitHub Release with both attached.
 #
-# ── One-time setup ──────────────────────────────────────────────────────────
-# 1. Generate a signing key (keep the .pem secret, never commit it):
-#      python3 $ZEPHYR_BASE/../bootloader/mcuboot/scripts/imgtool.py \
-#        keygen -k frostbee_signing.pem -t ecdsa-p256
-#
-# 2. Add the private key to GitHub Secrets:
-#      Settings → Secrets → Actions → New repository secret
-#      Name:  MCUBOOT_SIGNING_KEY
-#      Value: (paste the full contents of frostbee_signing.pem)
-#
-# 3. Set CONFIG_ZIGBEE_FOTA_MANUFACTURER_ID and CONFIG_ZIGBEE_FOTA_IMAGE_TYPE
-#    in app/prj.conf to values that match your Z2M external converter.
-#
+# Optional MCUBOOT_SIGNING_KEY holds the fleet's P-256 PEM.
+# Without it the build uses the public SDK example key. See README.
+
 # ── Z2M fully-automatic OTA ──────────────────────────────────────────────────
 # Add to your Zigbee2MQTT configuration.yaml (one-time):
 #
@@ -52,6 +42,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - run: sh app/tests/battery.sh && sh app/tests/trial.sh
       - run: app/scripts/setup
 
       - name: Compute version
@@ -70,22 +61,12 @@ jobs:
           echo "--- app/app/VERSION ---"
           cat app/app/VERSION
 
-      - name: Provision required release key
-        env:
-          PEM: ${{ secrets.MCUBOOT_SIGNING_KEY }}
-        run: |
-          umask 077
-          printf '%s\n' "${PEM:?Missing MCUBOOT_SIGNING_KEY}" > "$RUNNER_TEMP/release.pem"
-          if cmp -s <(openssl pkey -in "$RUNNER_TEMP/release.pem" -pubout) \
-                    <(openssl pkey -in sdk/bootloader/mcuboot/root-ec-p256.pem -pubout); then
-            echo "Refusing MCUboot example key"
-            exit 1
-          fi
-
       - name: Build and verify production firmware
-        run: |
-          export SDK_DIR="$PWD/sdk" ZEPHYR_SDK_INSTALL_DIR="$PWD/zephyr-sdk-1.0.1"
-          SIGNING_KEY="$RUNNER_TEMP/release.pem" app/scripts/build prod build
+        env:
+          MCUBOOT_SIGNING_KEY: ${{ secrets.MCUBOOT_SIGNING_KEY }}
+          SDK_DIR: ${{ github.workspace }}/sdk
+          ZEPHYR_SDK_INSTALL_DIR: ${{ github.workspace }}/zephyr-sdk-1.0.1
+        run: app/scripts/build prod build
 
       - name: Rename Zigbee OTA file
         id: ota

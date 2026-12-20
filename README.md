@@ -106,9 +106,8 @@ python3.12 -m venv .venv
 source .venv/bin/activate
 frostbee/scripts/setup
 export SDK_DIR="$PWD/sdk" ZEPHYR_SDK_INSTALL_DIR="$PWD/zephyr-sdk-1.0.1"
-export SIGNING_KEY="$PWD/qualification.pem"
-# Generate once for a spare device only. Keep the private key outside Git.
-openssl ecparam -name prime256v1 -genkey -noout -out "$SIGNING_KEY"
+# Optional for either profile, before building
+# export MCUBOOT_SIGNING_KEY=/absolute/path/to/fleet.pem
 printf 'VERSION_MAJOR = 0\nVERSION_MINOR = 9\nPATCHLEVEL = 6\nVERSION_TWEAK = 0\n' > frostbee/app/VERSION
 frostbee/scripts/build dev build-dev
 frostbee/scripts/build prod build-prod
@@ -122,22 +121,35 @@ Use dedicated output directories. Both images include the same
 a trailer page, leaving **450,560 bytes** for the signed image.
 The dev profile enables Zephyr's USB device next stack, CDC ACM console,
 DTR wait and diagnostic logs. The prod app omits USB, serial, logs,
-printk, banners and floating-point formatting. Both retain the FPU,
-hardware watchdog and MCUboot USB recovery.
+printk, banners and floating-point formatting. Both retain the FPU.
+MCUboot has no USB or serial recovery in either profile. Keep SWD available.
 
 Use `frostbee_complete.hex` for SWD, `app/zephyr/zephyr.signed.bin` for
-recovery and the top-level `*.zigbee` for OTA. See `size.txt` for sizes,
+inspection and the top-level `*.zigbee` for OTA. See `size.txt` for sizes,
 addresses and hashes. The wrapper verifies both linked images, signature,
 OTA body and HEX before packaging. See [qualification](QUALIFICATION.md)
 for test scope, measurements and unresolved risks.
 
-Branch CI generates a unique P-256 key for each nonproduction run.
-Download the dev and prod artifacts from the **same run**. Use prod 0.9.6
-for initial flash and 0.9.7 for OTA. The private key is discarded. Future
-runs need a new SWD installation. A production tag build requires the
-existing device fleet's private PEM in the `MCUBOOT_SIGNING_KEY` secret.
-An incompatible key requires reprogramming the loader. Never use an example
-or qualification key for releases.
+### Signing and CI
+
+Both profiles and release builds use the same ECDSA P-256 key for signing
+the application and embedding the verification key in MCUboot. Set
+`MCUBOOT_SIGNING_KEY` to a PEM file path locally or store the PEM contents
+in the GitHub Actions secret of that name. Keep the private key outside
+the checkout and logs. Only allow trusted users to change workflows or
+push branches with access to this secret.
+
+If unset, all builds use the SDK's `root-ec-p256.pem`. **Anyone can sign
+firmware with this public example key.** Signature checks still run, but
+they cannot establish who published the firmware. Use a protected fleet
+key for deployed devices. Compare the public key hashes in `size.txt`
+and increase the OTA version for each upgrade. Changing the trusted key
+requires installing the corresponding loader over SWD.
+
+Branch pushes run the fast tests and build, verify and report sizes for
+one dev image. Release tags run the tests and the same steps for one prod
+image, publish the release files and update the OTA index. The version
+pair above is for local hardware qualification only.
 
 ## Initial Flash (ST-Link)
 
@@ -159,16 +171,6 @@ openocd -f interface/stlink.cfg -f target/nrf52.cfg \
       program frostbee_complete.hex verify reset exit"
 ```
 
-### Serial recovery
-
-The initial SWD command mass-erases flash, including credentials. For
-application recovery, hold MCUboot's active-low P1.06 at reset, release
-once USB enumerates, then use an SMP serial client, for example
-`mcumgr --conntype serial --connstring dev=/dev/ttyACM0 image upload build-prod/app/zephyr/zephyr.signed.bin`.
-Reset after the transfer. Check that the clone exposes P1.06 before relying
-on this path. P0.31 is the application button. Recovery can overwrite the
-primary slot directly and requires a matching signature. Keep SWD available.
-
 ## OTA Updates
 
 The tag workflow uses the prod profile. Manufacturer 0x1234, image type 1,
@@ -184,8 +186,13 @@ primary and swaps a valid candidate into it. A trial rejects OTA with BUSY,
 disables download resume and waits for ADC, SHT40, button and FOTA setup,
 SKIP_STARTUP handling and a scheduled Zigbee callback. Fresh valid local
 temperature, humidity and battery readings permit confirmation before 60 s,
-even without a coordinator. The app checks image_ok readback and resets
-on failure or at 65 s if still pending. On reset MCUboot reverts an
+even without a coordinator. Only a trial arms the one-shot 65 s reset
+timer. Initialization or confirmation failure triggers a reset. Successful
+image_ok readback stops the timer. Confirmed startup tolerates button
+failure and returns initialization errors without forcing a restart.
+Main sleeps indefinitely after setup. A software timer requires a working
+clock and interrupt handling. A CPU lockup may require an external reset
+or power cycle. On reset MCUboot reverts an
 unconfirmed trial. A write that actually persisted despite a readback
 error can leave the trial confirmed. Initial SWD installs lack a fallback.
 OTA retains the loader and credentials, so upgrading an older device via
@@ -237,7 +244,7 @@ flow and never enter outage recovery.
 Periodic sensor and battery alarms pause while the network is unavailable and resume
 after a confirmed rejoin. If an OTA transfer is active when the parent disappears,
 the transfer is aborted and sleepy behavior is restored; a later OTA can be started
-normally. USB logs distinguish callback queueing, trigger dispatch, and the later
+normally. Dev USB logs distinguish callback queueing, trigger dispatch, and the later
 Zigbee lifecycle result, and include the recovery epoch, attempt number, monotonic
 timestamp, and next backoff.
 

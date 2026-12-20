@@ -1,0 +1,7 @@
+&board_cdc_acm_uart {
+	status = "disabled";
+};
+
+&zephyr_udc0 {
+	status = "disabled";
+};

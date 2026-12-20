@@ -40,7 +40,6 @@ extern zb_af_endpoint_desc_t zigbee_fota_client_ep;
 
 #include "zb_frostbee.h"
 #include "battery.h"
-#include "watchdog.h"
 
 LOG_MODULE_REGISTER(frostbee, LOG_LEVEL_INF);
 
@@ -951,7 +950,6 @@ static void trial_timeout(struct k_timer *timer)
 }
 
 K_TIMER_DEFINE(trial_timer, trial_timeout, NULL);
-K_SEM_DEFINE(trial_passed, 0, 1);
 
 /* Only queued after initialization and ZBOSS SKIP_STARTUP handling. */
 static void check_trial(zb_uint8_t param)
@@ -981,7 +979,6 @@ static void check_trial(zb_uint8_t param)
 	}
 	atomic_set(&running_image_confirmed, 1);
 	k_timer_stop(&trial_timer);
-	k_sem_give(&trial_passed);
 	LOG_INF("Local trial checks passed, image confirmed");
 }
 
@@ -1453,7 +1450,9 @@ static int initialize(void)
 	ret = button_init();
 	if (ret < 0) {
 		LOG_ERR("Button init failed: %d", ret);
-		return ret;
+		if (!atomic_get(&running_image_confirmed)) {
+			return ret;
+		}
 	}
 #endif
 
@@ -1487,17 +1486,16 @@ int main(void)
 	if (!atomic_get(&running_image_confirmed)) {
 		k_timer_start(&trial_timer, K_TIMEOUT_ABS_MS(65000), K_NO_WAIT);
 	}
-	if (initialize() != 0) {
-		sys_reboot(SYS_REBOOT_COLD);
-		return -EIO;
+	int ret = initialize();
+
+	if (ret != 0) {
+		if (!atomic_get(&running_image_confirmed)) {
+			sys_reboot(SYS_REBOOT_COLD);
+		}
+		return ret;
 	}
 
-	/* Wake immediately even for a late success on an inherited watchdog. */
-	while (!atomic_get(&running_image_confirmed)) {
-		k_sem_take(&trial_passed, K_FOREVER);
-	}
 	while (1) {
-		watchdog_feed();
-		k_sleep(K_SECONDS(50));
+		k_sleep(K_FOREVER);
 	}
 }
