@@ -18,6 +18,7 @@ Built with Zephyr RTOS / nRF Connect SDK, using the Sensirion SHT40 sensor and Z
 
 - **Board:** nRF52840 (nice!nano v2 clone from AliExpress)
 - **Sensor:** Sensirion SHT40-AD1B (I2C address 0x44)
+- **PCB:** Single-layer SHT40 carrier board — see [`pcb/sht40/`](pcb/sht40/) for the KiCad project
 
 ### Pin Assignment
 
@@ -26,7 +27,6 @@ Built with Zephyr RTOS / nRF Connect SDK, using the Sensirion SHT40 sensor and Z
 | **I2C SDA** | P0.24 | SHT40 sensor data |
 | **I2C SCL** | P1.00 | SHT40 sensor clock (100 kHz) |
 | **Battery ADC** | P0.29 (AIN5) | Battery voltage measurement |
-| **P0.02** | — | Unused |
 | **Application Button** | P0.31 | Factory reset / force read |
 | **Status LED** | P0.15 | Blue LED (active LOW) |
 
@@ -42,7 +42,6 @@ BAT+ ─── R1 (100kΩ) ─── [P0.29/ADC] ─┬─── R2 (100kΩ) ─
                                       └─── C (0.1µF) ─── GND
 ```
 
-- **P0.02** is unused and is not involved in battery measurement
 - The divider remains connected between VBAT and GND, drawing approximately 16.5µA at 3.3V
 - ADC reads P0.29 whenever a battery measurement is requested
 
@@ -276,14 +275,18 @@ frostbee/
 ├── app/
 │   ├── src/
 │   │   ├── main.c                  # Main application
+│   │   ├── battery.h               # ADC filtering and charge estimation
 │   │   ├── zb_frostbee.h           # Zigbee cluster definitions
-│   │   └── zb_mem_config_custom.h  # ZBOSS memory config
+│   │   ├── zb_mem_config_custom.h  # ZBOSS memory config
+│   │   └── zboss_mem_globals.c     # ZBOSS memory globals
 │   ├── boards/
-│   │   └── nrf52840dongle_nrf52840.overlay  # Board pin assignments
+│   │   ├── nrf52840dongle_nrf52840.overlay  # Board pin assignments
+│   │   ├── no-usb.overlay          # Production USB disablement
+│   │   └── partitions.dtsi         # Shared flash layout
 │   ├── sysbuild/
-│   │   └── mcuboot.conf            # MCUboot sysbuild overrides
+│   │   ├── mcuboot.conf            # MCUboot sysbuild overrides
+│   │   └── mcuboot.overlay         # MCUboot board overrides
 │   ├── nice_nano_mbr.hex           # Nordic MBR (4KB, required for ST-Link flash)
-│   ├── boards/partitions.dtsi      # Shared flash layout
 │   ├── dev.conf                    # Development profile
 │   ├── prod.conf                   # Production profile
 │   ├── prj.conf                    # Shared Zephyr configuration
@@ -291,10 +294,17 @@ frostbee/
 ├── .github/workflows/
 │   ├── build.yml                   # Development build on branch pushes
 │   └── release.yml                 # Release on version tags
+├── pcb/
+│   └── sht40/                      # Single-layer SHT40 PCB (KiCad)
+│       ├── README.md               # PCB documentation and third-party license
+│       ├── frostbee_v1.kicad_pro   # KiCad project
+│       ├── frostbee_v1.kicad_sch   # Schematic
+│       └── frostbee_v1.kicad_pcb   # PCB layout
 ├── scripts/                       # SDK setup, build and verification
 ├── tests/                         # Battery, trial and simulator tests
 ├── zigbee2mqtt/                    # Z2M external converter
-└── zha/                            # ZHA optional quirk
+├── zha/                            # ZHA optional quirk
+└── QUALIFICATION.md                # Qualification scope and results
 ```
 
 ## License
