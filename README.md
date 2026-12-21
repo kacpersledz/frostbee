@@ -75,7 +75,7 @@ LiFePO4 voltage changes little across much of the discharge cycle. Load, tempera
 
 ### Measured current consumption
 
-Measured on the device supply with INA226 during normal operation (122 s, excluding BMS self-consumption): approximately **63 µA idle**, **83 µA average**, and brief peaks up to **12.1 mA**. Actual consumption depends on network conditions and hardware.
+Measured on the device supply with INA226 during normal operation (625 s, excluding BMS self-consumption): approximately **63.5 µA idle**, **82.5 µA average**, and brief peaks up to **12.8 mA**. Actual consumption depends on network conditions and hardware.
 
 ### Application Button (P0.31)
 
