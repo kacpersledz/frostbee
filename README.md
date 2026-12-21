@@ -289,6 +289,12 @@ frostbee/
 ├── .github/workflows/
 │   ├── build.yml                   # Development build on branch pushes
 │   └── release.yml                 # Release on version tags
+├── pcb/
+│   └── sht40/                      # Single-layer SHT40 PCB (KiCad)
+│       ├── README.md               # PCB documentation and third-party license
+│       ├── frostbee_v1.kicad_pro   # KiCad project
+│       ├── frostbee_v1.kicad_sch   # Schematic
+│       └── frostbee_v1.kicad_pcb   # PCB layout
 ├── scripts/                       # SDK setup, build and verification
 ├── tests/                         # Battery, trial and simulator tests
 ├── zigbee2mqtt/                    # Z2M external converter
