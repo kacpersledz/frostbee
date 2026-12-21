@@ -10,8 +10,8 @@ Built with Zephyr RTOS / nRF Connect SDK, using the Sensirion SHT40 sensor and Z
 - 🔋 **Battery monitoring** — LiFePO4 1SxP voltage and estimated charge via ADC
 - 🐝 **Zigbee 3.0** — Sleepy end device with persistent network storage
 - ⏱️ **Power optimized** — 10-minute sensor reads, 18-hour battery reads
-- 🔘 **Reset button** — Short press: force read, Long press (5s): factory reset
-- 🏠 **Home Assistant** — Works with Zigbee2MQTT and ZHA out of the box
+- 🔘 **Reset button** — Short press: immediate measurement and reporting, Long press (5s): factory reset
+- 🏠 **Home Assistant** — Works with ZHA and Zigbee2MQTT (external converter required)
 - 🔄 **Zigbee OTA** — Firmware updates over the air via MCUboot (no programmer needed after initial flash)
 
 ## Hardware
@@ -73,9 +73,13 @@ LiFePO4 voltage changes little across much of the discharge cycle. Load, tempera
 | Temperature/Humidity | 600s (10 min) |
 | Battery Voltage | 64800s (18h) |
 
+### Measured current consumption
+
+Measured on the device supply with INA226 during normal operation (122 s, excluding BMS self-consumption): approximately **63 µA idle**, **83 µA average**, and brief peaks up to **12.1 mA**. Actual consumption depends on network conditions and hardware.
+
 ### Application Button (P0.31)
 
-- **Short press (< 1s):** Forces immediate sensor + battery read
+- **Short press (< 1s):** Forces fresh temperature, humidity, battery voltage and charge measurements and sends all four values immediately when connected and not updating
 - **Long press (≥ 5s):** Factory reset — leaves network, erases NVRAM, reboots into pairing mode
 
 The board's hardware **RST/nRESET** button only resets the MCU. Use the P0.31
@@ -108,10 +112,10 @@ frostbee/scripts/setup
 export SDK_DIR="$PWD/sdk" ZEPHYR_SDK_INSTALL_DIR="$PWD/zephyr-sdk-1.0.1"
 # Optional for either profile, before building
 # export MCUBOOT_SIGNING_KEY=/absolute/path/to/fleet.pem
-printf 'VERSION_MAJOR = 0\nVERSION_MINOR = 9\nPATCHLEVEL = 6\nVERSION_TWEAK = 0\n' > frostbee/app/VERSION
+printf 'VERSION_MAJOR = 1\nVERSION_MINOR = 0\nPATCHLEVEL = 0\nVERSION_TWEAK = 0\n' > frostbee/app/VERSION
 frostbee/scripts/build dev build-dev
 frostbee/scripts/build prod build-prod
-sed -i 's/PATCHLEVEL = 6/PATCHLEVEL = 7/' frostbee/app/VERSION
+sed -i 's/PATCHLEVEL = 0/PATCHLEVEL = 1/' frostbee/app/VERSION
 frostbee/scripts/build prod build-next
 ```
 
@@ -148,8 +152,7 @@ requires installing the corresponding loader over SWD.
 
 Branch pushes run the fast tests and build, verify and report sizes for
 one dev image. Release tags run the tests and the same steps for one prod
-image, publish the release files and update the OTA index. The version
-pair above is for local hardware qualification only.
+image, publish the release files and update the OTA index. The second production build (1.0.1) is an example for local OTA testing only.
 
 ## Initial Flash (ST-Link)
 
@@ -159,9 +162,9 @@ The first flash requires an ST-Link (or other SWD debugger) connected to SWDIO, 
 > (`nice_nano_mbr.hex`) must be included in the flash image for the CPU to boot. The
 > `frostbee_complete.hex` artifact from CI already includes it.
 
-### Using a pre-built artifact from GitHub Actions
+### Using a pre-built production release
 
-This mass-erases credentials. Download `frostbee_complete.hex` from the [Actions](../../actions) tab, then:
+Download the production `frostbee_complete.hex` from [Releases](../../releases), or use the HEX from a local `prod` build. Branch artifacts from Actions are development builds for testing only. This command mass-erases credentials:
 
 ```bash
 # Give yourself 15 seconds to connect ST-Link pins (SWDIO, SWDCLK, GND)
@@ -261,8 +264,10 @@ In short: this change is expected to be enough for many SED deployments, but pra
 
 | Integration | Setup |
 |---|---|
-| **Zigbee2MQTT** | External converter — see [`zigbee2mqtt/`](zigbee2mqtt/) |
+| **Zigbee2MQTT** | External converter required — see [`zigbee2mqtt/`](zigbee2mqtt/) |
 | **ZHA** | Works out of the box; optional quirk in [`zha/`](zha/) |
+
+For Zigbee2MQTT 2.13.0, enable `advanced.enable_external_js: true` in `configuration.yaml`, copy [`frostbee.js`](zigbee2mqtt/frostbee.js) into the Zigbee2MQTT data directory's `external_converters/` subdirectory, and restart Zigbee2MQTT. See the integration guide for Docker and Home Assistant add-on instructions.
 
 ## Project Structure
 
@@ -279,11 +284,15 @@ frostbee/
 │   │   └── mcuboot.conf            # MCUboot sysbuild overrides
 │   ├── nice_nano_mbr.hex           # Nordic MBR (4KB, required for ST-Link flash)
 │   ├── boards/partitions.dtsi      # Shared flash layout
-│   ├── prj.conf                    # Zephyr configuration
+│   ├── dev.conf                    # Development profile
+│   ├── prod.conf                   # Production profile
+│   ├── prj.conf                    # Shared Zephyr configuration
 │   └── sysbuild.conf               # Sysbuild configuration (MCUboot enabled)
 ├── .github/workflows/
-│   ├── build.yml                   # Build on every push
+│   ├── build.yml                   # Development build on branch pushes
 │   └── release.yml                 # Release on version tags
+├── scripts/                       # SDK setup, build and verification
+├── tests/                         # Battery, trial and simulator tests
 ├── zigbee2mqtt/                    # Z2M external converter
 └── zha/                            # ZHA optional quirk
 ```
