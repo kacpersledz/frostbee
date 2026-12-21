@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Run from a fresh Linux x86_64 workspace with a Python 3.12 venv active.
+set -euo pipefail
+python3 -m pip install west==1.5.0 'cmake>=3.28,<4' ninja imgtool cbor2 intelhex \
+    jsonschema jinja2 pyelftools psutil packaging pykwalify requests ruamel.yaml
+base=https://github.com/zephyrproject-rtos/sdk-ng/releases/download/v1.0.1
+sdk=zephyr-sdk-1.0.1
+minimal=${sdk}_linux-x86_64_minimal.tar.xz
+arm=toolchain_gnu_linux-x86_64_arm-zephyr-eabi.tar.xz
+for archive in "$minimal" "$arm"; do
+    curl -fsSL --retry 3 "$base/$archive" -o "$archive"
+done
+sha256sum --check <<SUM
+ca9bc0ff66fafca1dac9d592a36d953cf16d096a9d09b1c0357f021cf9f6a7eb  $minimal
+21b85981cb5a1818d9bc53d82af80f208946ec038b982ff1907287572ed3a634  $arm
+SUM
+tar xf "$minimal"
+mkdir -p "$sdk/gnu"
+tar xf "$arm" -C "$sdk/gnu"
+(cd "$sdk" && ./setup.sh -h)
+"$sdk/gnu/arm-zephyr-eabi/bin/arm-zephyr-eabi-gcc" --version | grep '14.3.0'
+
+west init sdk -m https://github.com/nrfconnect/ncs-zigbee --mr v1.4.1
+cd sdk
+west config manifest.project-filter -- '-.*,+(nrf|zephyr|mcuboot|mbedtls|oberon-psa-crypto|nrfxlib|trusted-firmware-m|hal_nordic|cmsis|cmsis_6|zcbor|segger|picolibc|libmetal|open-amp|nanopb|tf-psa-crypto)'
+west update --narrow -o=--depth=1

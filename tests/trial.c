@@ -1,0 +1,162 @@
+// SPDX-License-Identifier: MIT
+#include <stddef.h>
+#define DT_NODE_EXISTS(x) 1
+#define IS_ENABLED(x) (x)
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <errno.h>
+#include <setjmp.h>
+
+typedef int16_t zb_int16_t;
+typedef uint16_t zb_uint16_t;
+typedef uint8_t zb_uint8_t, zb_bufid_t;
+struct k_timer;
+typedef struct {
+	int device_cb_id, status;
+	struct { struct { int upgrade_status; } ota_value_param; } cb_param;
+} zb_zcl_device_callback_param_t;
+
+static zb_zcl_device_callback_param_t mock_cb;
+enum { ADC_READY = 1, ADC_SETUP, SENSOR_READY, BUTTON_INIT, FOTA_INIT, NO_FAILURE };
+static int running_image_confirmed, resets, writes, accepted, now, init_step, fail;
+static bool armed;
+static int sensor_error, adc_error, write_error, readback;
+static int temp, humidity, voltage = 32;
+static jmp_buf done;
+#define atomic_get(p) (*(p))
+#define atomic_set(p,v) (*(p) = (v))
+#define sys_reboot(...) (++resets)
+#define k_timer_stop(...) do { assert(armed); armed = false; } while (0)
+#define k_mutex_lock(...)
+#define k_mutex_unlock(...)
+#define k_uptime_get() now
+#define boot_write_img_confirmed() (writes++, write_error)
+#define boot_is_img_confirmed() readback
+#define LOG_INF(...)
+#define LOG_ERR(...)
+#define ZB_BUF_GET_PARAM(...) (&mock_cb)
+#define ZB_ZCL_OTA_UPGRADE_VALUE_CB_ID 1
+#define ZB_ZCL_OTA_UPGRADE_STATUS_BUSY 2
+#define RET_OK 0
+#define zigbee_fota_zcl_cb(...) (++accepted)
+#define k_work_init_delayable(...)
+#define device_is_ready(...) (++init_step != fail)
+#define adc_channel_setup(...) (++init_step == fail ? -1 : 0)
+#define button_init() (++init_step == fail ? -1 : 0)
+#define zigbee_fota_init(...) (++init_step == fail ? -1 : 0)
+#define clusters_attr_init()
+#define zb_set_ed_timeout(...)
+#define zigbee_configure_sleepy_behavior(...)
+#define ZB_ZCL_REGISTER_DEVICE_CB(...)
+#define ZB_AF_REGISTER_DEVICE_CTX(...)
+#define zigbee_enable()
+#define K_TIMEOUT_ABS_MS(ms) (ms)
+#define K_FOREVER -1
+#define K_NO_WAIT 0
+#define k_timer_start(t,ms,p) do { assert(!armed && ms == 65000 && p == K_NO_WAIT); armed = true; } while (0)
+#define k_sleep(duration) do { assert(duration == K_FOREVER); longjmp(done, 1); } while (0)
+
+static int read_sensor_once(int16_t *t, uint16_t *h)
+{
+	*t = temp;
+	*h = humidity;
+	return sensor_error;
+}
+
+static int read_battery_once(uint8_t *v, uint8_t *pct)
+{
+	*v = voltage;
+	*pct = 100;
+	return adc_error;
+}
+
+#define main startup
+#include "startup.h"
+#undef main
+
+static void (*scheduled)(zb_uint8_t);
+
+static void skip_startup(int status, int handler_result, int queue_result)
+{
+	int default_ret;
+	bool handled = false;
+#define ZB_ZDO_SIGNAL_SKIP_STARTUP 1
+#define zigbee_default_signal_handler(id) (handled = true, handler_result)
+#define ZB_SCHEDULE_APP_CALLBACK(fn, arg) (assert(handled), scheduled = (fn), queue_result)
+#define ZB_ERROR_CHECK(ret) assert(ret == RET_OK)
+	switch (ZB_ZDO_SIGNAL_SKIP_STARTUP) {
+#include "skip.h"
+	}
+	assert(handled);
+}
+
+static void reject(int expected_writes)
+{
+	resets = writes = 0;
+	check_trial(0);
+	assert(resets == 1 && writes == expected_writes && !running_image_confirmed);
+}
+
+int main(void)
+{
+	for (fail = ADC_READY; fail <= FOTA_INIT; fail++) {
+		init_step = resets = 0;
+		armed = false;
+		assert(startup() < 0 && armed && resets == 1 && !writes);
+	}
+	readback = 1;
+	for (fail = ADC_READY; fail <= NO_FAILURE; fail++) {
+		init_step = resets = 0;
+		armed = false;
+		if (fail == BUTTON_INIT || fail == NO_FAILURE) {
+			/* Button failure and healthy confirmed startup both reach sleep. */
+			if (!setjmp(done)) {
+				startup();
+				assert(false);
+			}
+			assert(init_step == FOTA_INIT);
+		} else {
+			assert(startup() < 0);
+		}
+		skip_startup(0, 0, 0);
+		trial_timeout(NULL);
+		assert(!armed && !resets && !writes && !scheduled);
+	}
+	readback = fail = 0;
+	armed = false;
+	init_step = resets = 0;
+	if (!setjmp(done)) {
+		startup();
+		assert(false);
+	}
+	assert(armed && !resets && init_step == FOTA_INIT && !writes);
+	mock_cb.device_cb_id = 1;
+	ota_callback(0);
+	assert(mock_cb.cb_param.ota_value_param.upgrade_status == 2 && !accepted);
+	trial_timeout(NULL);
+	assert(resets == 1);
+	skip_startup(-1, 0, 0);
+	assert(resets == 2 && !scheduled);
+	skip_startup(0, 0, -1);
+	assert(resets == 3 && !writes);
+	scheduled = NULL;
+	skip_startup(0, 0, 0);
+	assert(scheduled == check_trial && !writes);
+
+	readback = 1;
+	sensor_error = -1; reject(0); sensor_error = 0;
+	adc_error = -1; reject(0); adc_error = 0;
+	voltage = 0; reject(0); voltage = 32;
+	humidity = 10001; reject(0); humidity = 10000;
+	temp = INT16_MIN; reject(0); temp = -4000;
+	now = 60000; reject(0); now = 59999;
+	write_error = -1; reject(1); write_error = 0;
+	readback = 0; reject(1); readback = 1;
+	resets = writes = 0;
+	scheduled(0);
+	check_trial(0);
+	trial_timeout(NULL);
+	ota_callback(0);
+	assert(!armed && !resets && writes == 1 && running_image_confirmed && accepted == 1);
+}

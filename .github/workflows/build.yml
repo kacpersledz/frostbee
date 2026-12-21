@@ -1,99 +1,35 @@
 name: Build
-
-# Build on every branch push and produce dev artifacts.
-#
-# Version scheme for dev builds:
-#   image_version="0.0.0+0"  file_version=0x00000000
-#   Dev builds are never OTA candidates; the artifact is for flashing directly.
-#
-# For release builds triggered by version tags see release.yml.
-
 on:
   push:
-    branches:
-      - '**'
+    branches: ['**']
+permissions:
+  contents: read
 
 jobs:
-  build:
-    runs-on: ubuntu-22.04
-    container:
-      image: ghcr.io/nrfconnect/sdk-nrf-toolchain:v2.9.2
-    defaults:
-      run:
-        shell: bash
-
+  dev:
+    runs-on: ubuntu-24.04
+    env:
+      SDK_DIR: ${{ github.workspace }}/sdk
+      ZEPHYR_SDK_INSTALL_DIR: ${{ github.workspace }}/zephyr-sdk-1.0.1
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
-          path: app
-
-      - name: Cache west modules
-        id: cache-west
-        uses: actions/cache@v4
+          path: repo
+          persist-credentials: false
+      - uses: actions/setup-python@v5
         with:
-          path: sdk
-          key: west-modules-ncs-zigbee-v1.2.1
-
-      - name: Initialise west workspace (ncs-zigbee v1.2.1 / NCS v2.9.2)
-        if: steps.cache-west.outputs.cache-hit != 'true'
-        run: |
-          west init sdk -m https://github.com/nrfconnect/ncs-zigbee --mr v1.2.1
-          cd sdk && west update --narrow -o=--depth=1
-
-      - name: Compute version
-        id: ver
-        run: |
-          SHORT="${GITHUB_SHA::8}"
-          ARTIFACT="frostbee-dev-${SHORT}.zigbee"
-          echo "artifact=$ARTIFACT" >> "$GITHUB_OUTPUT"
-          echo "Version: dev sha=$SHORT"
-
-      - name: Write VERSION file
-        run: |
-          printf 'VERSION_MAJOR = 0\nVERSION_MINOR = 0\nPATCHLEVEL = 0\nVERSION_TWEAK = 0\n' \
-            > app/app/VERSION
-          echo "--- app/app/VERSION ---"
-          cat app/app/VERSION
-
-      # If MCUBOOT_SIGNING_KEY secret is set, use it; otherwise the NCS
-      # default development key is used (fine for testing, not for production).
-      - name: Write signing key
+          python-version: '3.12'
+      - run: sh repo/tests/battery.sh && sh repo/tests/trial.sh
+      - run: repo/scripts/setup
+      - run: repo/scripts/build dev build
         env:
           MCUBOOT_SIGNING_KEY: ${{ secrets.MCUBOOT_SIGNING_KEY }}
-        run: |
-          if [[ -n "$MCUBOOT_SIGNING_KEY" ]]; then
-            mkdir -p app/app/keys
-            printf '%s' "$MCUBOOT_SIGNING_KEY" > app/app/keys/signing.pem
-          fi
-
-      - name: Build firmware
-        env:
-          SIGNING_KEY: ${{ secrets.MCUBOOT_SIGNING_KEY }}
-        run: |
-          ARGS=()
-          if [[ -n "$SIGNING_KEY" ]]; then
-            ARGS+=(-Dmcuboot_CONFIG_BOOT_SIGNATURE_KEY_FILE="\"$(pwd)/app/app/keys/signing.pem\"")
-          fi
-          cd sdk && west build \
-            -b nrf52840dongle/nrf52840 \
-            ../app/app \
-            --build-dir ../build \
-            -- "${ARGS[@]}"
-
-      - name: Merge MBR into merged.hex
-        run: |
-          python3 sdk/zephyr/scripts/build/mergehex.py \
-            --overlap=replace \
-            build/merged.hex \
-            app/app/nice_nano_mbr.hex \
-            -o build/frostbee_complete.hex
-
-      - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
-          name: frostbee-${{ github.sha }}
+          name: frostbee-dev-NONPRODUCTION-${{ github.sha }}
           path: |
             build/frostbee_complete.hex
+            build/app/zephyr/zephyr.signed.bin
             build/*.zigbee
-          if-no-files-found: warn
+            build/size.txt
+          if-no-files-found: error

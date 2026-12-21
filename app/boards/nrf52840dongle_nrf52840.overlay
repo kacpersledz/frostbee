@@ -1,3 +1,5 @@
+#include "partitions.dtsi"
+
 / {
 	chosen {
 		ncs,zigbee-timer = &timer2;
@@ -24,13 +26,6 @@
 		sw0 = &reset_button;
 	};
 
-	/* Permanently connected battery voltage divider */
-	vbat {
-		compatible = "voltage-divider";
-		io-channels = <&adc 5>;  /* P0.29 = AIN5 */
-		output-ohms = <100000>;  /* R2 = 100kΩ */
-		full-ohms = <200000>;    /* R1 + R2 = 200kΩ */
-	};
 };
 
 /* ADC for battery voltage measurement on P0.29 (AIN5) */

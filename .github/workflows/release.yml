@@ -5,19 +5,9 @@ name: Release
 # Builds firmware with the proper semver, creates a Zigbee OTA file, and
 # publishes a GitHub Release with both attached.
 #
-# ── One-time setup ──────────────────────────────────────────────────────────
-# 1. Generate a signing key (keep the .pem secret, never commit it):
-#      python3 $ZEPHYR_BASE/../bootloader/mcuboot/scripts/imgtool.py \
-#        keygen -k frostbee_signing.pem -t ecdsa-p256
-#
-# 2. Add the private key to GitHub Secrets:
-#      Settings → Secrets → Actions → New repository secret
-#      Name:  MCUBOOT_SIGNING_KEY
-#      Value: (paste the full contents of frostbee_signing.pem)
-#
-# 3. Set CONFIG_ZIGBEE_FOTA_MANUFACTURER_ID and CONFIG_ZIGBEE_FOTA_IMAGE_TYPE
-#    in app/prj.conf to values that match your Z2M external converter.
-#
+# Optional MCUBOOT_SIGNING_KEY holds the fleet's P-256 PEM.
+# Without it the build uses the public SDK example key. See README.
+
 # ── Z2M fully-automatic OTA ──────────────────────────────────────────────────
 # Add to your Zigbee2MQTT configuration.yaml (one-time):
 #
@@ -35,11 +25,9 @@ on:
 
 jobs:
   release:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
-    container:
-      image: ghcr.io/nrfconnect/sdk-nrf-toolchain:v2.9.2
     defaults:
       run:
         shell: bash
@@ -51,18 +39,11 @@ jobs:
           path: app
           fetch-depth: 0
 
-      - name: Cache west modules
-        id: cache-west
-        uses: actions/cache@v4
+      - uses: actions/setup-python@v5
         with:
-          path: sdk
-          key: west-modules-ncs-zigbee-v1.2.1
-
-      - name: Initialise west workspace (ncs-zigbee v1.2.1 / NCS v2.9.2)
-        if: steps.cache-west.outputs.cache-hit != 'true'
-        run: |
-          west init sdk -m https://github.com/nrfconnect/ncs-zigbee --mr v1.2.1
-          cd sdk && west update --narrow -o=--depth=1
+          python-version: '3.12'
+      - run: sh app/tests/battery.sh && sh app/tests/trial.sh
+      - run: app/scripts/setup
 
       - name: Compute version
         id: ver
@@ -80,38 +61,12 @@ jobs:
           echo "--- app/app/VERSION ---"
           cat app/app/VERSION
 
-      # If MCUBOOT_SIGNING_KEY secret is set, use it; otherwise the NCS
-      # default development key is used (fine for testing, not for production).
-      - name: Write signing key
+      - name: Build and verify production firmware
         env:
           MCUBOOT_SIGNING_KEY: ${{ secrets.MCUBOOT_SIGNING_KEY }}
-        run: |
-          if [[ -n "$MCUBOOT_SIGNING_KEY" ]]; then
-            mkdir -p app/app/keys
-            printf '%s' "$MCUBOOT_SIGNING_KEY" > app/app/keys/signing.pem
-          fi
-
-      - name: Build firmware
-        env:
-          SIGNING_KEY: ${{ secrets.MCUBOOT_SIGNING_KEY }}
-        run: |
-          ARGS=()
-          if [[ -n "$SIGNING_KEY" ]]; then
-            ARGS+=(-Dmcuboot_CONFIG_BOOT_SIGNATURE_KEY_FILE="\"$(pwd)/app/app/keys/signing.pem\"")
-          fi
-          cd sdk && west build \
-            -b nrf52840dongle/nrf52840 \
-            ../app/app \
-            --build-dir ../build \
-            -- "${ARGS[@]}"
-
-      - name: Merge MBR into merged.hex
-        run: |
-          python3 sdk/zephyr/scripts/build/mergehex.py \
-            --overlap=replace \
-            build/merged.hex \
-            app/app/nice_nano_mbr.hex \
-            -o build/frostbee_complete.hex
+          SDK_DIR: ${{ github.workspace }}/sdk
+          ZEPHYR_SDK_INSTALL_DIR: ${{ github.workspace }}/zephyr-sdk-1.0.1
+        run: app/scripts/build prod build
 
       - name: Rename Zigbee OTA file
         id: ota
@@ -133,7 +88,9 @@ jobs:
           path: |
             build/frostbee_complete.hex
             ${{ steps.ver.outputs.artifact }}
-          if-no-files-found: warn
+            build/app/zephyr/zephyr.signed.bin
+            build/size.txt
+          if-no-files-found: error
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2

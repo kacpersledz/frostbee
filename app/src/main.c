@@ -1,27 +1,23 @@
 /*
  * Frostbee - Zigbee Temperature & Humidity Sensor
  *
- * Production app ported from validated app_uf2 Zigbee SED baseline.
- * OTA-specific behavior stays out of the runtime path until revalidated.
- *
  * SPDX-License-Identifier: MIT
  */
 
-#include <stdlib.h>
 #include <errno.h>
 #include <zephyr/device.h>
 #include <zephyr/drivers/adc.h>
+#include <zephyr/dt-bindings/adc/nrf-saadc.h>
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/sensor.h>
 #include <zephyr/drivers/uart.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/sys/reboot.h>
-#include <zephyr/usb/usb_device.h>
 #include <zephyr/dfu/mcuboot.h>
 
-#if __has_include(<app_version.h>)
-#include <app_version.h>
+#if __has_include(<zephyr/app_version.h>)
+#include <zephyr/app_version.h>
 #define FROSTBEE_SW_VERSION APP_VERSION_STRING
 #else
 #define FROSTBEE_SW_VERSION "dev"
@@ -43,7 +39,6 @@ extern zb_af_endpoint_desc_t zigbee_fota_client_ep;
 #endif
 #endif
 
-#include "zb_mem_config_custom.h"
 #include "zb_frostbee.h"
 #include "battery.h"
 
@@ -109,7 +104,7 @@ static atomic_t long_press_handled;
 static K_MUTEX_DEFINE(sensor_mutex);
 static atomic_t zigbee_network_ready;
 static bool ota_in_progress;
-static bool running_image_confirmed;
+static atomic_t running_image_confirmed;
 static struct k_work_delayable recovery_work;
 static struct k_work_delayable periodic_rearm_work;
 static atomic_t recovery_active;
@@ -174,7 +169,7 @@ static struct adc_channel_cfg adc_cfg = {
 	.reference = ADC_REF_INTERNAL,
 	.acquisition_time = ADC_ACQ_TIME_DEFAULT,
 	.channel_id = ADC_CHANNEL_ID,
-	.input_positive = SAADC_CH_PSELP_PSELP_AnalogInput5,
+	.input_positive = NRF_SAADC_AIN5,
 };
 
 static int16_t adc_sample_buffer;
@@ -259,11 +254,6 @@ ZBOSS_DECLARE_DEVICE_CTX_2_EP(frostbee_ctx, zigbee_fota_client_ep, frostbee_ep);
 ZBOSS_DECLARE_DEVICE_CTX_1_EP(frostbee_ctx, frostbee_ep);
 #endif
 
-static int compare_int16(const void *a, const void *b)
-{
-	return (*(int16_t *)a - *(int16_t *)b);
-}
-
 static void log_fixed2(const char *label, int32_t value)
 {
 	int32_t abs_value = value < 0 ? -value : value;
@@ -278,7 +268,7 @@ static void clusters_attr_init(void)
 	dev_ctx.basic_attr.hw_version = 1;
 	ZB_ZCL_SET_STRING_VAL(dev_ctx.basic_attr.mf_name, "Frostbee", 8);
 	ZB_ZCL_SET_STRING_VAL(dev_ctx.basic_attr.model_id, "FBE_TH_1", 8);
-	ZB_ZCL_SET_STRING_VAL(dev_ctx.basic_attr.date_code, "20260827", 8);
+	ZB_ZCL_SET_STRING_VAL(dev_ctx.basic_attr.date_code, "20261221", 8);
 	ZB_ZCL_SET_STRING_VAL(dev_ctx.basic_attr.sw_ver, FROSTBEE_SW_VERSION,
 		ZB_ZCL_STRING_CONST_SIZE(FROSTBEE_SW_VERSION));
 	ZB_ZCL_SET_STRING_VAL(dev_ctx.basic_attr.location_id, "", 0);
@@ -327,6 +317,11 @@ static int read_sensor_once(zb_int16_t *temp_centi, zb_uint16_t *hum_centi)
 
 	temp_micro = (int64_t)temp.val1 * 1000000LL + temp.val2;
 	hum_micro = (int64_t)hum.val1 * 1000000LL + hum.val2;
+	if (!atomic_get(&running_image_confirmed) &&
+	    (temp_micro < -40000000LL || temp_micro > 125000000LL ||
+	     hum_micro < 0 || hum_micro > 100000000LL)) {
+		return -ERANGE;
+	}
 	*temp_centi = (zb_int16_t)(temp_micro / 10000);
 	*hum_centi = (zb_uint16_t)(hum_micro / 10000);
 
@@ -358,11 +353,12 @@ static int read_battery_once(zb_uint8_t *battery_zcl, zb_uint8_t *battery_pct_zc
 		}
 	}
 
-	qsort(samples, 5, sizeof(int16_t), compare_int16);
-
-	adc_mv = ((int32_t)(samples[1] + samples[2] + samples[3]) / 3);
+	adc_mv = filtered_adc(samples);
 	adc_mv = (adc_mv * ADC_VREF_MV * ADC_GAIN_FACTOR) / 4095;
 	battery_mv = adc_mv * VDIV_FACTOR;
+	if (!atomic_get(&running_image_confirmed) && battery_mv <= 0) {
+		return -ERANGE;
+	}
 	*battery_zcl = (zb_uint8_t)((battery_mv + 50) / 100);
 
 	*battery_pct_zcl = calculate_pct_from_lookup(battery_mv);
@@ -898,18 +894,22 @@ static int button_init(void)
 		return ret;
 	}
 
+	k_work_init_delayable(&debounce_work, debounce_handler);
+	k_work_init_delayable(&long_press_work, long_press_handler);
+	gpio_init_callback(&button_cb_data, button_callback, BIT(reset_button.pin));
+	ret = gpio_add_callback(reset_button.port, &button_cb_data);
+	if (ret < 0) {
+		return ret;
+	}
+	ret = gpio_pin_get_dt(&reset_button);
+	if (ret < 0) {
+		return ret;
+	}
+	button_pressed_state = ret;
 	ret = gpio_pin_interrupt_configure_dt(&reset_button, GPIO_INT_EDGE_BOTH);
 	if (ret < 0) {
 		return ret;
 	}
-
-	gpio_init_callback(&button_cb_data, button_callback, BIT(reset_button.pin));
-	gpio_add_callback(reset_button.port, &button_cb_data);
-
-	k_work_init_delayable(&debounce_work, debounce_handler);
-	k_work_init_delayable(&long_press_work, long_press_handler);
-
-	button_pressed_state = gpio_pin_get_dt(&reset_button);
 	if (button_pressed_state) {
 		atomic_set(&long_press_handled, 1);
 		LOG_INF("Button held on boot, waiting for release");
@@ -918,18 +918,12 @@ static int button_init(void)
 }
 #endif
 
+#ifdef CONFIG_CDC_ACM_SERIAL_INITIALIZE_AT_BOOT
 static void try_enable_usb_logs(void)
 {
-	int ret;
 	const struct device *cdc_dev;
 	uint32_t dtr = 0U;
 	int tries = 0;
-
-	ret = usb_enable(NULL);
-	if (ret < 0 && ret != -EALREADY) {
-		LOG_WRN("usb_enable failed: %d", ret);
-		return;
-	}
 
 	cdc_dev = DEVICE_DT_GET(DT_CHOSEN(zephyr_console));
 	if (!device_is_ready(cdc_dev)) {
@@ -947,22 +941,61 @@ static void try_enable_usb_logs(void)
 	}
 }
 
-static void confirm_running_image(void)
+#endif
+
+static void trial_timeout(struct k_timer *timer)
 {
-	int ret;
+	if (!atomic_get(&running_image_confirmed)) {
+		sys_reboot(SYS_REBOOT_COLD);
+	}
+}
 
-	if (running_image_confirmed) {
+K_TIMER_DEFINE(trial_timer, trial_timeout, NULL);
+
+/* Only queued after initialization and ZBOSS SKIP_STARTUP handling. */
+static void check_trial(zb_uint8_t param)
+{
+	zb_int16_t temperature;
+	zb_uint16_t humidity;
+	zb_uint8_t voltage, percentage;
+
+	if (atomic_get(&running_image_confirmed)) {
 		return;
 	}
 
-	ret = boot_write_img_confirmed();
-	if (ret < 0) {
-		LOG_ERR("boot_write_img_confirmed failed: %d", ret);
+	k_mutex_lock(&sensor_mutex, K_FOREVER);
+	bool valid = read_sensor_once(&temperature, &humidity) == 0 &&
+		     temperature >= FROSTBEE_TEMP_MIN_VALUE &&
+		     temperature <= FROSTBEE_TEMP_MAX_VALUE &&
+		     humidity <= FROSTBEE_HUM_MAX_VALUE &&
+		     read_battery_once(&voltage, &percentage) == 0 &&
+		     voltage != 0 && percentage <= 200;
+	k_mutex_unlock(&sensor_mutex);
+
+	if (!valid || k_uptime_get() >= 60000 ||
+	    boot_write_img_confirmed() != 0 || !boot_is_img_confirmed()) {
+		LOG_ERR("Trial health check or confirmation failed");
+		sys_reboot(SYS_REBOOT_COLD);
+		return;
+	}
+	atomic_set(&running_image_confirmed, 1);
+	k_timer_stop(&trial_timer);
+	LOG_INF("Local trial checks passed, image confirmed");
+}
+
+static void ota_callback(zb_bufid_t bufid)
+{
+	if (atomic_get(&running_image_confirmed)) {
+		zigbee_fota_zcl_cb(bufid);
 		return;
 	}
 
-	running_image_confirmed = true;
-	LOG_INF("Confirmed running MCUboot image after Zigbee join");
+	zb_zcl_device_callback_param_t *cb =
+		ZB_BUF_GET_PARAM(bufid, zb_zcl_device_callback_param_t);
+	if (cb->device_cb_id == ZB_ZCL_OTA_UPGRADE_VALUE_CB_ID) {
+		cb->status = RET_OK;
+		cb->cb_param.ota_value_param.upgrade_status = ZB_ZCL_OTA_UPGRADE_STATUS_BUSY;
+	}
 }
 
 static void set_ota_poll_mode(bool enabled)
@@ -1263,7 +1296,6 @@ static void network_ready_after_signal(zb_zdo_app_signal_type_t sig)
 	periodic_rearm_retries = 0;
 	k_work_cancel_delayable(&periodic_rearm_work);
 	set_ota_poll_mode(false);
-	confirm_running_image();
 	LOG_INF("Zigbee joined/rejoined (signal=%d), sensor=%us battery=%us", sig,
 		SENSOR_READ_INTERVAL_S, BATTERY_READ_INTERVAL_S);
 	if (recovery_was_active) {
@@ -1315,6 +1347,16 @@ void zboss_signal_handler(zb_bufid_t bufid)
 #endif
 
 	switch (sig) {
+	case ZB_ZDO_SIGNAL_SKIP_STARTUP:
+		default_ret = zigbee_default_signal_handler(bufid);
+		if (!atomic_get(&running_image_confirmed) &&
+		    (status != RET_OK || default_ret != RET_OK ||
+		     ZB_SCHEDULE_APP_CALLBACK(check_trial, 0) != RET_OK)) {
+			sys_reboot(SYS_REBOOT_COLD);
+		}
+		ZB_ERROR_CHECK(default_ret);
+		break;
+
 	case ZB_BDB_SIGNAL_DEVICE_REBOOT:
 	case ZB_BDB_SIGNAL_STEERING:
 	case ZB_BDB_SIGNAL_TC_REJOIN_DONE:
@@ -1377,15 +1419,17 @@ void zboss_signal_handler(zb_bufid_t bufid)
 	}
 }
 
-int main(void)
+static int initialize(void)
 {
 	int ret;
 
-	LOG_INF("Frostbee production app boot (OTA package test)");
+	LOG_INF("Frostbee boot");
 	k_work_init_delayable(&recovery_work, recovery_work_handler);
 	k_work_init_delayable(&periodic_rearm_work, periodic_rearm_work_handler);
 
+#ifdef CONFIG_CDC_ACM_SERIAL_INITIALIZE_AT_BOOT
 	try_enable_usb_logs();
+#endif
 
 	if (!device_is_ready(adc_dev)) {
 		LOG_ERR("ADC not ready");
@@ -1407,6 +1451,9 @@ int main(void)
 	ret = button_init();
 	if (ret < 0) {
 		LOG_ERR("Button init failed: %d", ret);
+		if (!atomic_get(&running_image_confirmed)) {
+			return ret;
+		}
 	}
 #endif
 
@@ -1421,16 +1468,33 @@ int main(void)
 		LOG_ERR("zigbee_fota_init failed: %d", ret);
 		return ret;
 	}
-	ZB_ZCL_REGISTER_DEVICE_CB(zigbee_fota_zcl_cb);
+	ZB_ZCL_REGISTER_DEVICE_CB(ota_callback);
 #endif
 
 	ZB_AF_REGISTER_DEVICE_CTX(&frostbee_ctx);
-	running_image_confirmed = boot_is_img_confirmed();
 
 	zigbee_enable();
 
 	LOG_INF("Zigbee enabled (%s, sensor=%us battery=%us)",
 		FROSTBEE_SW_VERSION, SENSOR_READ_INTERVAL_S, BATTERY_READ_INTERVAL_S);
+
+	return 0;
+}
+
+int main(void)
+{
+	atomic_set(&running_image_confirmed, boot_is_img_confirmed());
+	if (!atomic_get(&running_image_confirmed)) {
+		k_timer_start(&trial_timer, K_TIMEOUT_ABS_MS(65000), K_NO_WAIT);
+	}
+	int ret = initialize();
+
+	if (ret != 0) {
+		if (!atomic_get(&running_image_confirmed)) {
+			sys_reboot(SYS_REBOOT_COLD);
+		}
+		return ret;
+	}
 
 	while (1) {
 		k_sleep(K_FOREVER);

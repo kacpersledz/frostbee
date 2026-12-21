@@ -1,0 +1,12 @@
+#include "../boards/partitions.dtsi"
+#include "../boards/no-usb.overlay"
+
+/ {
+	aliases {
+		/delete-property/ mcuboot-button0;
+	};
+
+	chosen {
+		zephyr,code-partition = &boot_partition;
+	};
+};
