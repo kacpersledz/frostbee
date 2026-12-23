@@ -16,6 +16,10 @@
 #include <zephyr/sys/reboot.h>
 #include <zephyr/dfu/mcuboot.h>
 
+#ifdef CONFIG_RAM_POWER_DOWN_LIBRARY
+#include <ram_pwrdn.h>
+#endif
+
 #if __has_include(<zephyr/app_version.h>)
 #include <zephyr/app_version.h>
 #define FROSTBEE_SW_VERSION APP_VERSION_STRING
@@ -268,7 +272,7 @@ static void clusters_attr_init(void)
 	dev_ctx.basic_attr.hw_version = 1;
 	ZB_ZCL_SET_STRING_VAL(dev_ctx.basic_attr.mf_name, "Frostbee", 8);
 	ZB_ZCL_SET_STRING_VAL(dev_ctx.basic_attr.model_id, "FBE_TH_1", 8);
-	ZB_ZCL_SET_STRING_VAL(dev_ctx.basic_attr.date_code, "20261221", 8);
+	ZB_ZCL_SET_STRING_VAL(dev_ctx.basic_attr.date_code, "20261223", 8);
 	ZB_ZCL_SET_STRING_VAL(dev_ctx.basic_attr.sw_ver, FROSTBEE_SW_VERSION,
 		ZB_ZCL_STRING_CONST_SIZE(FROSTBEE_SW_VERSION));
 	ZB_ZCL_SET_STRING_VAL(dev_ctx.basic_attr.location_id, "", 0);
@@ -1483,6 +1487,9 @@ static int initialize(void)
 
 int main(void)
 {
+#ifdef CONFIG_RAM_POWER_DOWN_LIBRARY
+	power_down_unused_ram();
+#endif
 	atomic_set(&running_image_confirmed, boot_is_img_confirmed());
 	if (!atomic_get(&running_image_confirmed)) {
 		k_timer_start(&trial_timer, K_TIMEOUT_ABS_MS(65000), K_NO_WAIT);
