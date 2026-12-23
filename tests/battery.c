@@ -32,11 +32,20 @@ int main(void)
 	assert(calculate_pct_from_lookup(INT32_MIN) == 0);
 	assert(calculate_pct_from_lookup(2799) == 0);
 	assert(calculate_pct_from_lookup(2800) == 0);
-	assert(calculate_pct_from_lookup(3050) == 27);
-	assert(calculate_pct_from_lookup(3300) == 90);
-	assert(calculate_pct_from_lookup(3325) == 105);
+	assert(calculate_pct_from_lookup(2801) == 0);
+	assert(calculate_pct_from_lookup(2900) == 10);
+	assert(calculate_pct_from_lookup(3000) == 20);
+	assert(calculate_pct_from_lookup(3100) == 40);
+	assert(calculate_pct_from_lookup(3200) == 60);
+	assert(calculate_pct_from_lookup(3250) == 80);
+	assert(calculate_pct_from_lookup(3300) == 100);
+	assert(calculate_pct_from_lookup(3325) == 120);
+	assert(calculate_pct_from_lookup(3400) == 180);
+	assert(calculate_pct_from_lookup(3425) == 190);
+	assert(calculate_pct_from_lookup(3449) == 199);
+	assert(calculate_pct_from_lookup(3450) == 200);
+	assert(calculate_pct_from_lookup(3451) == 200);
 	assert(calculate_pct_from_lookup(3650) == 200);
-	assert(calculate_pct_from_lookup(3651) == 200);
 	assert(calculate_pct_from_lookup(INT32_MAX) == 200);
 
 	int previous = 0;
