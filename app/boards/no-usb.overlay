@@ -5,3 +5,8 @@
 &zephyr_udc0 {
 	status = "disabled";
 };
+
+&gpio0 {
+	/* Use PORT sensing for the P0.31 button to avoid a dedicated GPIOTE channel. */
+	sense-edge-mask = <0x80000000>;
+};

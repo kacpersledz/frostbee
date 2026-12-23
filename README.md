@@ -69,7 +69,9 @@ The 3.45 V full-charge threshold reflects the resting voltage of a charged cell.
 
 ### Measured current consumption
 
-Measured on the device supply with INA226 during normal operation (625 s, excluding BMS self-consumption): approximately **63.5 µA idle**, **82.5 µA average**, and brief peaks up to **12.8 mA**. Actual consumption depends on network conditions and hardware.
+The prod firmware draws **47.5 µA at idle** on the test device, down from approximately 62 µA (23% lower). Using GPIO PORT sensing for the P0.31 button reduced idle current to 49 µA. Powering down unused RAM saved another 1.5 µA.
+
+Average current and peaks have yet to be measured with both changes. An earlier 625 s INA226 measurement at the device supply recorded 63.5 µA idle, 82.5 µA average and peaks up to 12.8 mA, excluding BMS self-consumption.
 
 ### Application Button (P0.31)
 
