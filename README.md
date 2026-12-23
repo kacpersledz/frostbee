@@ -52,18 +52,13 @@ Both Zigbee battery attributes start at 0xFF (unknown) until a successful measur
 | Pack voltage (mV) | Estimated charge |
 | ---: | ---: |
 | ≤ 2800 | 0% |
-| 2900 | 5% |
 | 3000 | 10% |
-| 3100 | 17.5% |
-| 3200 | 27.5% |
-| 3250 | 35% |
-| 3300 | 45% |
-| 3350 | 60% |
-| 3400 | 80% |
-| 3500 | 95% |
-| ≥ 3650 | 100% |
+| 3200 | 30% |
+| 3300 | 50% |
+| 3400 | 90% |
+| ≥ 3450 | 100% |
 
-LiFePO4 voltage changes little across much of the discharge cycle. Load, temperature and rest time can shift the estimate considerably. These conservative thresholds use closer spacing across the flat region and reserve the highest readings for charging voltages. The 2.80 V empty indication gives an early warning near the steep discharge knee. It does not disconnect the load or replace cell protection.
+The 3.45 V full-charge threshold reflects the resting voltage of a charged cell. LiFePO4 voltage changes little across much of the discharge cycle. Load, temperature and rest time can shift the estimate considerably. The 2.80 V empty indication gives an early warning near the steep discharge knee. It does not disconnect the load or replace cell protection.
 
 ### Measurement Intervals
 
