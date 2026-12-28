@@ -33,11 +33,20 @@ struct retained {
 	uint32_t outside_crc;
 	struct forecast_cache forecast;
 	uint32_t forecast_crc;
+	/* Append new metadata after the original records. Bind it to the
+	 * forecast checksum so a rollback cannot leave a mismatched source. */
+	uint32_t entity, entity_crc;
 };
 
+_Static_assert(offsetof(struct retained, history_crc) == 544, "history CRC ABI");
 _Static_assert(offsetof(struct retained, settings) == 1024, "history ABI");
 _Static_assert(offsetof(struct retained, outside) == 1044, "settings ABI");
 _Static_assert(offsetof(struct retained, forecast) == 1064, "outside ABI");
+_Static_assert(offsetof(struct retained, entity) == 1112, "forecast ABI");
+_Static_assert(offsetof(struct retained, settings_crc) == 1040, "settings CRC ABI");
+_Static_assert(offsetof(struct retained, outside_crc) == 1060, "outside CRC ABI");
+_Static_assert(offsetof(struct retained, forecast_crc) == 1108, "forecast CRC ABI");
+_Static_assert(offsetof(struct retained, entity_crc) == 1116, "entity CRC ABI");
 _Static_assert(sizeof(struct retained) <= 2048, "retained capacity");
 
 #define DEFAULT_SETTINGS ((struct settings){.start = 360, .end = 1320, .limit = 10})
@@ -57,6 +66,11 @@ static inline int64_t active_period(struct settings s, time_t local)
 static inline uint16_t little16(const uint8_t *p)
 {
 	return p[0] | (p[1] << 8);
+}
+
+static inline uint32_t little32(const uint8_t *p)
+{
+	return little16(p) | ((uint32_t)little16(p + 2) << 16);
 }
 
 static inline bool decode_forecast(struct forecast_cache *cache, const uint8_t *p, uint32_t now)
@@ -95,9 +109,15 @@ static inline void clear_outside(struct retained *r)
 		r->history.valid[i] &= ~((1 << OUT_TEMP) | (1 << OUT_RH));
 }
 
-static inline bool decode_dashboard(struct retained *r, const uint8_t *p, size_t len, uint32_t now)
+/* Replies carry settings and readings; 19/20/23/24 bytes are the legacy,
+ * dark-mode, source-identifier and combined formats. *fresh receives the
+ * availability bits this reply contributes to history; false rejects the
+ * frame. A configured sensor answering without usable values keeps the
+ * previous valid snapshot visible and flags it stale. */
+static inline bool decode_dashboard(struct retained *r, const uint8_t *p, size_t len,
+				    uint32_t now, uint8_t *fresh)
 {
-	if ((len != 19 && len != 20) || p[0] > 3)
+	if ((len != 19 && len != 20 && len != 23 && len != 24) || p[0] > 3)
 		return false;
 	struct settings s = r->settings;
 	s.start = little16(p + 5);
@@ -108,10 +128,20 @@ static inline bool decode_dashboard(struct retained *r, const uint8_t *p, size_t
 		s.end = 1320;
 	s.limit = little16(p + 9);
 	memcpy(&s.source, p + 11, 8);
-	if (len == 20 && p[19] <= 1)
-		s.dark = p[19];
-	if (s.source != r->settings.source)
+	bool source_changed = s.source != r->settings.source;
+	if (source_changed)
 		clear_outside(r);
+	bool has_dark = len == 20 || len == 24;
+	bool has_entity = len >= 23;
+	if (has_dark && p[19] <= 1)
+		s.dark = p[19];
+	if (has_entity) {
+		const uint8_t *e = p + (has_dark ? 20 : 19);
+		uint32_t entity = little32(e);
+		if (!entity || entity != r->entity)
+			r->forecast = (struct forecast_cache){0};
+		r->entity = entity;
+	}
 	r->settings = s;
 	outside_t value = {.available = s.source ? p[0] : 0};
 	value.temperature_outside = little16(p + 1);
@@ -120,13 +150,19 @@ static inline bool decode_dashboard(struct retained *r, const uint8_t *p, size_t
 		value.available &= ~OUTSIDE_TEMPERATURE;
 	if (value.humidity_outside > 10000)
 		value.available &= ~OUTSIDE_HUMIDITY;
-	r->outside = (struct outside_cache){.value = value, .received = now};
+	if (!s.source || (source_changed && !value.available))
+		r->outside = (struct outside_cache){0};
+	else if (value.available)
+		r->outside = (struct outside_cache){.value = value, .received = now};
+	else
+		r->outside.stale = r->outside.value.available != 0;
+	*fresh = value.available;
 	return true;
 }
 
 static inline bool forecast_valid(const struct forecast_cache *f, uint32_t now)
 {
-	return now && f->received <= now && now < f->expires &&
+	return now && f->received && f->received <= now && now < f->expires &&
 	       f->expires - f->received <= FORECAST_MAX_TTL;
 }
 
@@ -159,9 +195,10 @@ static inline uint32_t record_crc(const void *data, size_t len, uint32_t version
 static inline void seal(struct retained *r)
 {
 	r->history_crc = CHECKSUM(r, history, HISTORY_VERSION);
-	r->settings_crc = CHECKSUM(r, settings, 0x57445301);
+	r->settings_crc = CHECKSUM(r, settings, 0x57445302);
 	r->outside_crc = CHECKSUM(r, outside, 0x57444f01);
-	r->forecast_crc = CHECKSUM(r, forecast, 0x57444601);
+	r->forecast_crc = CHECKSUM(r, forecast, 0x57444602);
+	r->entity_crc = CHECKSUM(r, entity, r->forecast_crc ^ 0x57444501);
 }
 
 static inline void restore(struct retained *r, bool software_reset)
@@ -172,14 +209,18 @@ static inline void restore(struct retained *r, bool software_reset)
 	    !history_compatible(&r->history, UINT32_MAX)) {
 		r->history = (measurements_t){.pressure_change = INT16_MIN};
 	}
-	if (r->settings_crc != CHECKSUM(r, settings, 0x57445301) ||
+	if (r->settings_crc != CHECKSUM(r, settings, 0x57445302) ||
 	    r->settings.start >= 1440 || r->settings.end >= 1440) {
 		r->settings = DEFAULT_SETTINGS;
 		clear_outside(r);
 	}
-	if (r->outside_crc != CHECKSUM(r, outside, 0x57444f01) || r->outside.value.available > 3)
+	if (r->outside_crc != CHECKSUM(r, outside, 0x57444f01) || r->outside.value.available > 3 ||
+	    !r->settings.source)
 		r->outside = (struct outside_cache){0};
-	if (r->forecast_crc != CHECKSUM(r, forecast, 0x57444601))
+	if (r->forecast_crc != CHECKSUM(r, forecast, 0x57444602) ||
+	    r->entity_crc != CHECKSUM(r, entity, r->forecast_crc ^ 0x57444501)) {
 		r->forecast = (struct forecast_cache){0};
+		r->entity = 0;
+	}
 	seal(r);
 }

@@ -15,7 +15,7 @@ sed -n '/^#define FROSTBEE_TEMP_MIN_VALUE/,/^#define FROSTBEE_HUM_MAX_VALUE/p
 sed -n '/case ZB_ZDO_SIGNAL_SKIP_STARTUP:/,/break;/p' app/src/main.c > "$tmp/skip.h"
 for type in 1 2; do
     flags=""
-    if [ "$type" = 2 ]; then flags="-DCONFIG_BME280=1"; fi
+    if [ "$type" = 2 ]; then flags="-DCONFIG_BME280=1 -DFROSTBEE_DISPLAY"; fi
     cc -std=c11 -Wall -Werror -I"$tmp" -DCONFIG_ZIGBEE_FOTA=1 $flags \
         -DCONFIG_ZIGBEE_FOTA_IMAGE_TYPE="$type" tests/trial.c -o "$tmp/test"
     "$tmp/test"

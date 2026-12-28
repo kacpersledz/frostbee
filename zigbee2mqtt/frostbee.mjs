@@ -4,8 +4,9 @@ import {Binary, Text, Numeric, access} from "zigbee-herdsman-converters";
 import {Zcl} from "zigbee-herdsman";
 
 // Optional trailing fields keep legacy dashboard requests and replies intact.
-const optionalByte = name => ({name, type: Zcl.DataType.UINT8,
-    conditions: [{type: Zcl.ParameterCondition.MINIMUM_REMAINING_BUFFER_BYTES, value: 1}]});
+const optional = (name, type = Zcl.DataType.UINT8, size = 1) => ({name, type,
+    conditions: [{type: Zcl.ParameterCondition.MINIMUM_REMAINING_BUFFER_BYTES, value: size}]});
+const entity = optional("entity", Zcl.DataType.UINT32, 4);
 
 const outside = {
     name: "espressbeeOutside",
@@ -13,8 +14,8 @@ const outside = {
     manufacturerCode: 0xfff1,
     attributes: {},
     commands: {
-        requestForecast: {name: "requestForecast", ID: 2, parameters: [], response: 3},
-        requestDashboard: {name: "requestDashboard", ID: 4, parameters: [optionalByte("themeSupport")], response: 5},
+        requestForecast: {name: "requestForecast", ID: 2, parameters: [optional("sourceSupport")], response: 3},
+        requestDashboard: {name: "requestDashboard", ID: 4, parameters: [optional("themeSupport"), optional("sourceSupport")], response: 5},
         requestOutside: {name: "requestOutside", ID: 0, parameters: [], response: 1},
     },
     commandsResponse: {
@@ -28,6 +29,7 @@ const outside = {
                     {name: `temperature${i}`, type: Zcl.DataType.INT16},
                     {name: `rain${i}`, type: Zcl.DataType.UINT16},
                 ]).flat(),
+                entity, optional("expires", Zcl.DataType.UINT32, 4),
             ],
         },
         dashboard: {
@@ -40,7 +42,7 @@ const outside = {
                 {name: "end", type: Zcl.DataType.UINT16},
                 {name: "limit", type: Zcl.DataType.UINT16},
                 {name: "source", type: Zcl.DataType.IEEE_ADDR},
-                optionalByte("darkMode"),
+                optional("darkMode"), entity,
             ],
         },
         outside: {

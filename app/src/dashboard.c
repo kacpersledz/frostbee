@@ -15,8 +15,9 @@ static struct {
 	struct weather *local;
 	date_reference_t clock;
 	int64_t period;
-	uint32_t last_forecast;
-	uint8_t pending, sequence[REQUEST_COUNT];
+	uint32_t forecast_due;
+	uint8_t pending, sequence[REQUEST_COUNT], alarm_id;
+	bool ota, source_known;
 	bool retry, manual, sync, active, morning, fresh, startup, was_active;
 } cycle = {.period = -1, .sync = true};
 
@@ -34,9 +35,10 @@ static void submit(bool force)
 {
 	struct weather *w = cycle.local;
 	uint32_t now = utc();
-
-	expire_data(saved, now);
-	w->date = date_at(&cycle.clock, uptime());
+	time_t tick = uptime();
+	w->date = date_at(&cycle.clock, tick);
+	w->minute = w->date.day ? local_seconds(&cycle.clock, tick) / 60 % 1440 : 0;
+	w->ota = cycle.ota;
 	w->outside = saved->outside.value;
 	w->outside_stale = saved->outside.stale;
 	w->forecast = forecast_valid(&saved->forecast, now) ? saved->forecast.row : (forecast_t){0};
@@ -70,8 +72,6 @@ static void finish(void)
 
 	if (cycle.pending & BIT(OUTSIDE))
 		saved->outside.stale = saved->outside.value.available != 0;
-	if ((cycle.pending & BIT(FORECAST)) && !forecast_valid(&saved->forecast, now))
-		cycle.last_forecast = 0;
 	if (now)
 		history_record(&saved->history, now, w->environment == ENV_VALID ? &local : NULL,
 			       cycle.fresh ? saved->outside.value : (outside_t){0});
@@ -83,6 +83,14 @@ static void finish(void)
 		submit(slot || cycle.morning || cycle.manual);
 	cycle.startup = false;
 	cycle.pending = 0;
+}
+
+/* Send completion owns only its buffer. A late confirmation can arrive
+ * after cancellation or a response and must not advance a newer cycle. */
+static void sent(zb_uint8_t buf)
+{
+	if (buf != ZB_BUF_INVALID)
+		zb_buf_free(buf);
 }
 
 static void send_request(enum request id)
@@ -109,14 +117,15 @@ static void send_request(enum request id)
 		*p++ = seq;
 		*p++ = id == OUTSIDE ? 4 : 2;
 		if (id == OUTSIDE)
-			*p++ = 1;
+			*p++ = 1; /* theme */
+		*p++ = 1; /* source identity and absolute expiry */
 	}
 	if (zb_zcl_finish_and_send_packet(buf, p, &dest, ZB_APS_ADDR_MODE_16_ENDP_PRESENT,
-					  1, 1, ZB_AF_HA_PROFILE_ID, cluster, NULL) != RET_OK)
+					  1, 1, ZB_AF_HA_PROFILE_ID, cluster, sent) != RET_OK)
 		zb_buf_free(buf);
 }
 
-static void timeout(zb_uint8_t unused);
+static void timeout(zb_uint8_t token);
 static void sources(void);
 
 static void advance(void)
@@ -129,17 +138,16 @@ static void advance(void)
 	}
 }
 
-static void timeout(zb_uint8_t unused)
+static void timeout(zb_uint8_t token)
 {
-	ARG_UNUSED(unused);
-	if (!cycle.pending)
+	if (!cycle.pending || token != cycle.alarm_id)
 		return;
 	if (!cycle.retry && ZB_JOINED()) {
 		cycle.retry = true;
 		for (int i = 0; i < REQUEST_COUNT; i++)
 			if (cycle.pending & BIT(i))
 				send_request(i);
-		if (ZB_SCHEDULE_APP_ALARM(timeout, 0, ZB_MILLISECONDS_TO_BEACON_INTERVAL(4000)) == RET_OK)
+		if (ZB_SCHEDULE_APP_ALARM(timeout, ++cycle.alarm_id, ZB_MILLISECONDS_TO_BEACON_INTERVAL(4000)) == RET_OK)
 			return;
 	}
 	advance();
@@ -148,6 +156,7 @@ static void timeout(zb_uint8_t unused)
 static void request(uint8_t mask)
 {
 	cycle.pending = mask;
+	cycle.source_known = false;
 	cycle.retry = false;
 	for (int i = 0; i < REQUEST_COUNT; i++) {
 		if (mask & BIT(i)) {
@@ -158,7 +167,7 @@ static void request(uint8_t mask)
 			send_request(i);
 		}
 	}
-	if (ZB_SCHEDULE_APP_ALARM(timeout, 0, ZB_MILLISECONDS_TO_BEACON_INTERVAL(2000)) != RET_OK)
+	if (ZB_SCHEDULE_APP_ALARM(timeout, ++cycle.alarm_id, ZB_MILLISECONDS_TO_BEACON_INTERVAL(2000)) != RET_OK)
 		advance();
 }
 
@@ -185,27 +194,64 @@ static void sources(void)
 		return;
 	}
 	uint8_t mask = BIT(OUTSIDE);
-	if (cycle.manual || cycle.morning || (cycle.active &&
-	    (!cycle.last_forecast || now < cycle.last_forecast || now - cycle.last_forecast >= 3600))) {
+	/* Keep the regular phase independent of button requests and empty rows. */
+	bool due = now >= cycle.forecast_due || (saved->forecast.expires && now >= saved->forecast.expires);
+	if (cycle.manual || (cycle.active && (cycle.morning || due))) {
 		mask |= BIT(FORECAST);
-		if (!cycle.manual)
-			cycle.last_forecast = now;
+		if (!cycle.manual && now)
+			cycle.forecast_due = now + 3600 - local_seconds(&cycle.clock, uptime()) % 3600;
 	}
 	request(mask);
+}
+
+/* During outages and OTA, record local samples without Zigbee traffic. */
+void dashboard_local(struct weather *values)
+{
+	measurement_t local = {values->temperature, values->pressure_tenths, values->humidity};
+	uint32_t now;
+
+	dashboard_cancel();
+	cycle.local = values;
+	cycle.manual = false;
+	cycle.fresh = false;
+	now = utc();
+	if (now)
+		history_record(&saved->history, now, values->environment == ENV_VALID ? &local : NULL,
+			       (outside_t){0});
+	if (!cycle.ota)
+		saved->outside.stale = saved->outside.value.available != 0;
+	expire_data(saved, now);
+	seal(saved);
+	if (!cycle.ota && daytime())
+		submit(false);
+}
+
+void dashboard_ota(bool enabled)
+{
+	if (cycle.ota == enabled)
+		return;
+	dashboard_cancel();
+	cycle.ota = enabled;
+	cycle.local->ota = enabled;
+	cycle.local->force = false;
+	/* Keep the last displayed snapshot, even during quiet hours. */
+	display_submit(*cycle.local);
 }
 
 void dashboard_cancel(void)
 {
 	if (cycle.pending) {
-		ZB_SCHEDULE_APP_ALARM_CANCEL(timeout, 0);
+		ZB_SCHEDULE_APP_ALARM_CANCEL(timeout, cycle.alarm_id);
 		if (cycle.pending & BIT(FORECAST))
-			cycle.last_forecast = 0;
+			cycle.forecast_due = 0;
 	}
 	cycle.pending = 0;
 }
 
 void dashboard_cycle(struct weather *local, bool manual)
 {
+	if (cycle.ota)
+		return;
 	dashboard_cancel();
 	cycle.local = local;
 	cycle.manual = manual;
@@ -249,21 +295,45 @@ static zb_uint8_t response(zb_bufid_t buf)
 		if (saved->history.last_slot > utc() || utc() - saved->history.last_slot > 86400)
 			saved->history = (measurements_t){.pressure_change = INT16_MIN};
 		seal(saved);
-		if (cycle.startup && forecast_valid(&saved->forecast, utc()))
+		if (cycle.startup && daytime() && forecast_valid(&saved->forecast, utc()))
 			submit(false);
 	} else if (id == OUTSIDE) {
-		if (!decode_dashboard(saved, p, len, utc()))
+		uint8_t fresh;
+		uint32_t old_entity = saved->entity;
+		if (!decode_dashboard(saved, p, len, utc(), &fresh))
 			goto consumed;
-		cycle.fresh = true;
+		cycle.fresh = fresh != 0;
+		cycle.source_known = len >= 23;
+		if (old_entity != saved->entity && !(cycle.pending & BIT(FORECAST)) && saved->entity)
+			cycle.forecast_due = 0;
 		seal(saved);
 	} else {
-		if (len != 37 || !decode_forecast(&saved->forecast, p, utc()))
+		struct forecast_cache row;
+		uint32_t now = utc();
+		if ((len != 37 && len != 45) || !decode_forecast(&row, p, now))
 			goto consumed;
+		if (len == 45) {
+			uint32_t entity = little32(p + 37);
+			uint32_t expires = little32(p + 41);
+			if (cycle.source_known && entity != saved->entity) {
+				cycle.forecast_due = 0;
+				goto consumed;
+			}
+			if (row.expires != now) {
+				if (!entity || expires <= now || expires - now > FORECAST_MAX_TTL)
+					goto consumed;
+				row.expires = expires;
+			} else if (expires) {
+				goto consumed;
+			}
+			saved->entity = entity;
+		}
+		saved->forecast = row;
 		seal(saved);
 	}
 	cycle.pending &= ~BIT(id);
 	if (!cycle.pending) {
-		ZB_SCHEDULE_APP_ALARM_CANCEL(timeout, 0);
+		ZB_SCHEDULE_APP_ALARM_CANCEL(timeout, cycle.alarm_id);
 		if (id == CLOCK)
 			sources();
 		else

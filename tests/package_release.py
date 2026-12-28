@@ -8,6 +8,18 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from package_release import package
+from ota_budget import verify_ota_budget
+
+
+for model, limit in (("FBE_TH_1", 300 * 1024), ("FBE_WD_1", 350 * 1024)):
+    verify_ota_budget(model, "dev", limit)
+    verify_ota_budget(model, "prod", limit - 1)
+    try:
+        verify_ota_budget(model, "prod", limit)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(f"{model} accepted an OTA at the production limit")
 
 
 def fixtures(root, wd_type):

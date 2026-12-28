@@ -673,7 +673,11 @@ static int sensor_report(void)
 #endif
 	if (ret < 0) {
 		LOG_ERR("Sensor read failed: %d", ret);
+#ifdef FROSTBEE_DISPLAY
+	} else if (!ota_in_progress && atomic_get(&zigbee_network_ready) && !atomic_get(&recovery_active)) {
+#else
 	} else {
+#endif
 		ret = commit_sensor_values(&sample);
 	}
 	k_mutex_unlock(&sensor_mutex);
@@ -945,15 +949,27 @@ static void sensor_periodic(zb_bufid_t bufid)
 {
 	ARG_UNUSED(bufid);
 	if (!atomic_get(&zigbee_network_ready) || atomic_get(&recovery_active)) {
+#ifdef FROSTBEE_DISPLAY
+		/* Keep sampling locally during a coordinator outage. */
+		(void)sensor_report();
+		dashboard_local(&latest);
+		ZB_SCHEDULE_APP_ALARM(sensor_periodic, 0,
+				      (zb_time_t)SENSOR_READ_INTERVAL_S *
+				      ZB_MILLISECONDS_TO_BEACON_INTERVAL(1000));
+#endif
 		return;
 	}
-	if (!ota_in_progress || IS_ENABLED(CONFIG_BME280)) {
-		(void)sensor_report();
 #ifdef FROSTBEE_DISPLAY
-		if (!ota_in_progress)
-			dashboard_cycle(&latest, false);
-#endif
+	(void)sensor_report();
+	if (ota_in_progress)
+		dashboard_local(&latest);
+	else
+		dashboard_cycle(&latest, false);
+#else
+	if (!ota_in_progress) {
+		(void)sensor_report();
 	}
+#endif
 	ZB_SCHEDULE_APP_ALARM(sensor_periodic, 0,
 			      (zb_time_t)SENSOR_READ_INTERVAL_S *
 			      ZB_MILLISECONDS_TO_BEACON_INTERVAL(1000));
@@ -965,7 +981,7 @@ static void battery_periodic(zb_bufid_t bufid)
 	if (!atomic_get(&zigbee_network_ready) || atomic_get(&recovery_active)) {
 		return;
 	}
-	if (!ota_in_progress || IS_ENABLED(CONFIG_BME280)) {
+	if (!ota_in_progress) {
 		(void)battery_report();
 	}
 	ZB_SCHEDULE_APP_ALARM(battery_periodic, 0,
@@ -989,6 +1005,9 @@ static void do_factory_reset(zb_uint8_t param)
 
 	recovery_end("factory reset");
 	atomic_set(&zigbee_network_ready, 0);
+#ifdef FROSTBEE_DISPLAY
+	dashboard_cancel();
+#endif
 	(void)ZB_SCHEDULE_APP_ALARM_CANCEL(sensor_periodic, 0);
 	(void)ZB_SCHEDULE_APP_ALARM_CANCEL(battery_periodic, 0);
 	k_work_cancel_delayable(&periodic_rearm_work);
@@ -1190,13 +1209,32 @@ static void ota_callback(zb_bufid_t bufid)
 				if (offset >= 10 && offset < 14 &&
 				    ota->upgrade.receive.block_data[i] != ids[offset - 10]) {
 					ota->upgrade_status = ZB_ZCL_OTA_UPGRADE_STATUS_ABORT;
+#ifdef FROSTBEE_DISPLAY
+					if (ota_in_progress) {
+						zigbee_fota_abort();
+						set_ota_poll_mode(false);
+					}
+#endif
 					return;
 				}
 			}
 		}
 	}
 	if (confirmed) {
+#ifdef FROSTBEE_DISPLAY
+		bool start = cb->device_cb_id == ZB_ZCL_OTA_UPGRADE_VALUE_CB_ID &&
+			     cb->cb_param.ota_value_param.upgrade_status == ZB_ZCL_OTA_UPGRADE_STATUS_START;
+#endif
 		zigbee_fota_zcl_cb(bufid);
+#ifdef FROSTBEE_DISPLAY
+		if (cb->device_cb_id == ZB_ZCL_OTA_UPGRADE_VALUE_CB_ID) {
+			uint8_t status = cb->cb_param.ota_value_param.upgrade_status;
+			if (start && status == ZB_ZCL_OTA_UPGRADE_STATUS_OK)
+				set_ota_poll_mode(true);
+			else if (ota_in_progress && status == ZB_ZCL_OTA_UPGRADE_STATUS_ERROR)
+				set_ota_poll_mode(false);
+		}
+#endif
 	}
 }
 
@@ -1205,6 +1243,10 @@ static void set_ota_poll_mode(bool enabled)
 	/* Runtime poll control is ZBOSS-owned; callers must run in ZBOSS context. */
 	zb_time_t interval = enabled ? OTA_LONG_POLL_MS : SED_LONG_POLL_MS;
 
+#ifdef FROSTBEE_DISPLAY
+	if (enabled != ota_in_progress)
+		dashboard_ota(enabled);
+#endif
 	ota_in_progress = enabled;
 	zb_zdo_pim_set_long_poll_interval(interval);
 	LOG_INF("OTA poll mode: enabled=%d interval=%ums", enabled, interval);
@@ -1417,6 +1459,12 @@ static void recovery_enter(const char *reason, enum recovery_initial_trigger ini
 	recovery_backoff_s = RECOVERY_BACKOFF_1_S;
 	recovery_last_request_ms = 0;
 	cancel_periodic_alarms();
+#ifdef FROSTBEE_DISPLAY
+	/* sensor_periodic continues locally and reschedules itself while the
+	 * network is unavailable; rejoin replaces it via schedule_periodic_alarms. */
+	(void)ZB_SCHEDULE_APP_ALARM(sensor_periodic, 0,
+		(zb_time_t)SENSOR_READ_INTERVAL_S * ZB_MILLISECONDS_TO_BEACON_INTERVAL(1000));
+#endif
 
 #if IS_ENABLED(CONFIG_ZIGBEE_FOTA)
 	if (ota_in_progress) {
@@ -1505,7 +1553,9 @@ static void network_ready_after_signal(zb_zdo_app_signal_type_t sig)
 		SENSOR_READ_INTERVAL_S, BATTERY_READ_INTERVAL_S);
 	if (recovery_was_active) {
 		(void)sensor_report();
+#ifndef FROSTBEE_DISPLAY
 		(void)battery_report();
+#endif
 	} else {
 		measurement_update();
 	}

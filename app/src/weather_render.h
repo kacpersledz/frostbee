@@ -12,7 +12,8 @@
 struct screen {
 	char temperature[7], humidity[4], pressure[6];
 	uint8_t charge_width;
-	bool stale, inverted, outside_stale;
+	bool stale, inverted, outside_stale, ota;
+	char clock[6];
 	char outside_temp[8], outside_rh[4], date[48];
 	forecast_t forecast;
 	charts_t charts;
@@ -37,6 +38,11 @@ static void format_screen(struct screen *s, struct weather w)
 {
 	*s = (struct screen){.inverted = w.inverted, .charge_width = BATTERY_UNAVAILABLE};
 	s->forecast = w.forecast;
+	s->ota = w.ota;
+	if (w.date.day && w.minute < 1440)
+		snprintf(s->clock, sizeof(s->clock), "%02u:%02u", w.minute / 60 % 24, w.minute % 60);
+	else
+		strcpy(s->clock, "--:--");
 	s->charts = w.charts;
 	s->outside_stale = w.outside_stale;
 	date_format(s->date, sizeof(s->date), w.date);
@@ -396,6 +402,38 @@ static void chart_draw(struct strip *f, const chart_t *c, int metric)
     }
 }
 
+static void header(struct strip *f, const struct screen *s)
+{
+	if (s->ota) {
+		static const uint16_t arrow[] = {
+			0x03c0, 0x0ff0, 0x1c38, 0x381c, 0x300c, 0x000e, 0x0006, 0x6006,
+			0x6006, 0x700e, 0x300c, 0x381c, 0x1c38, 0x0ff0, 0x03c0,
+		};
+		for (unsigned y = 0; y < 15; y++)
+			for (unsigned x = 0; x < 16; x++)
+				if (arrow[y] & (0x8000 >> x))
+					pixel(f, 8 + x, 4 + y);
+		for (int i = 0; i < 6; i++)
+			bar(f, 8, 4 + i, i + 1, 1);
+		text(f, 30, 4, "OTA", 2);
+	} else {
+		text(f, 8, 4, s->clock, 2);
+	}
+	/* Reserve the same space for the clock and OTA indicator. */
+	const int left = 88, right = 370;
+	if (s->date[0]) {
+		int scale = 2;
+		int width = text(NULL, 0, 0, s->date, scale);
+		if (width > right - left) {
+			scale = 1;
+			width = text(NULL, 0, 0, s->date, scale);
+		}
+		text(f, (left + right - width) / 2, scale == 2 ? 4 : 8, s->date, scale);
+	} else {
+		sprite(f, (left + right - date_missing.w) / 2, 4, date_missing);
+	}
+}
+
 static void render_strip(const void *context, unsigned x, unsigned count, uint8_t *out)
 {
 	const struct screen *s = context;
@@ -409,12 +447,7 @@ static void render_strip(const void *context, unsigned x, unsigned count, uint8_
 	}
 	if (s->outside_stale)
 		sprite(f, 294, 86, hourglass);
-	if (s->date[0]) {
-		int scale = text(NULL, 0, 0, s->date, 2) > 344 ? 1 : 2;
-		text(f, 8, scale == 2 ? 4 : 8, s->date, scale);
-	} else {
-		sprite(f, 8, 4, date_missing);
-	}
+	header(f, s);
 	sprite(f, 376, 4, battery_icon);
 	if (s->charge_width == BATTERY_UNAVAILABLE)
 		sprite(f, 393, 8, unknown_charge);
@@ -455,7 +488,13 @@ static int display_update(struct display_state *state, struct weather values)
 {
 	struct screen next;
 
-	format_screen(&next, values);
+	if (state->valid && (values.ota || state->visible.ota)) {
+		/* Preserve the actual last frame, including a deferred theme. */
+		next = state->visible;
+		next.ota = values.ota;
+	} else {
+		format_screen(&next, values);
+	}
 	if (!values.force && state->valid && !memcmp(&next, &state->visible, sizeof(next))) {
 		return 0;
 	}

@@ -205,6 +205,8 @@ void display_submit(struct weather values)
 	queued = values;
 	submissions++;
 }
+static bool zigbee_network_ready = true, recovery_active, ota_in_progress;
+#define atomic_get(p) (*(p))
 #define FROSTBEE_DISPLAY
 #define LOG_ERR(...) ((void)0)
 void dashboard_startup(struct weather *w) { display_submit(*w); }
@@ -281,6 +283,9 @@ static void test_environment(void)
 	display_latest();
 	expect_update(&state, true);
 	assert(!memcmp(&state.visible, &good, sizeof(good)));
+	recovery_active = true;
+	assert(sensor_report() == 0);
+	recovery_active = false;
 	assert(commits == 2);
 }
 
@@ -363,4 +368,24 @@ int main(int argc, char **argv)
 	state = (struct display_state){0};
 	n = used[0] = used[1] = 0;
 	assert(!display_update(&state, w) && n == 9);
+	struct screen before_ota = state.visible;
+	w.ota = true;
+	w.inverted = false;
+	w.temperature = 2200;
+	n = used[0] = used[1] = 0;
+	assert(!display_update(&state, w) && n == 16);
+	assert(state.visible.ota && state.visible.inverted);
+	assert(!strcmp(state.visible.temperature, before_ota.temperature));
+	n = used[0] = used[1] = 0;
+	assert(!display_update(&state, w) && !n);
+	w.ota = false;
+	assert(!display_update(&state, w) && n == 9);
+	assert(!memcmp(&state.visible, &before_ota, sizeof(before_ota)));
+	n = used[0] = used[1] = 0;
+	assert(!display_update(&state, w) && n == 9 && !state.visible.inverted);
+	n = used[0] = used[1] = 0;
+	w.temperature++;
+	w.pressure++;
+	fail = 0x91;
+	assert(!display_update(&state, w) && state.valid && !state.partial_count);
 }

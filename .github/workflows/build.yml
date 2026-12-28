@@ -23,7 +23,18 @@ jobs:
         with:
           python-version: '3.12'
       - run: sh repo/tests/battery.sh && sh repo/tests/trial.sh && bash repo/tests/variants.sh
-      - run: sh repo/tests/display.sh
+      - run: sh repo/tests/display.sh && sh repo/tests/dashboard.sh
+      - if: matrix.model == 'FBE_WD_1'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - if: matrix.model == 'FBE_WD_1'
+        run: |
+          mkdir z2m
+          cp repo/tests/converter.mjs repo/zigbee2mqtt/frostbee*js z2m/
+          npm install --prefix z2m --no-audit --no-fund zigbee-herdsman-converters@26.90.0 zigbee-herdsman@10.10.0
+          node z2m/converter.mjs "$RUNNER_TEMP/forecast.bin"
+          sh repo/tests/dashboard.sh "$RUNNER_TEMP/forecast.bin"
       - run: python3 repo/tests/package_release.py
       - run: repo/scripts/setup
       - run: repo/scripts/build dev build ${{ matrix.model }}

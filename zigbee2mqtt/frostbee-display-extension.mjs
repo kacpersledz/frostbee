@@ -43,7 +43,7 @@ function timestamp(value) {
 function cachePublication(cache, {topic, message}) {
     const entity = /^espressbee\/forecast\/(weather\.[a-z0-9_]+)$/.exec(topic)?.[1];
     if (!entity) return;
-    if (message === "") {
+    if (message.length === 0) {
         cache.delete(entity);
         return;
     }
@@ -75,7 +75,15 @@ function cachePublication(cache, {topic, message}) {
     if (points.size) cache.set(entity, {published, points});
 }
 
-function forecast(entry) {
+// Short, stable identifier for the selected entity. Zero means disabled.
+function sourceId(entity) {
+    if (!entity) return 0;
+    let hash = 2166136261;
+    for (const byte of Buffer.from(entity)) hash = Math.imul(hash ^ byte, 16777619);
+    return hash >>> 0 || 1;
+}
+
+function forecast(entry, extended) {
     const now = Date.now();
     // Advance on the timeline so both occurrences of a repeated local hour are distinct.
     let first = now - now % 60000;
@@ -94,6 +102,10 @@ function forecast(entry) {
         reply[`condition${i}`] = point?.code ?? 0;
         reply[`temperature${i}`] = point?.temp ?? -32768;
         reply[`rain${i}`] = point?.rain ?? 65535;
+    }
+    if (extended) {
+        // Zigbee UTC seconds since 2000-01-01. A retry must keep the original deadline.
+        reply.expires = reply.ttl ? Math.ceil(expires / 1000) - 946684800 : 0;
     }
     return reply;
 }
@@ -126,14 +138,20 @@ export default class FrostbeeDisplay {
             const dashboard = type === "commandRequestDashboard";
             if (!weather && !dashboard && type !== "commandRequestOutside") return;
             try {
-                const payload = weather ? forecast(this.forecasts.get(device.options.weather_entity))
+                const entity = device.options.weather_entity?.trim();
+                const extended = data?.sourceSupport === 1;
+                const payload = weather ? forecast(this.forecasts.get(entity), extended)
                     : encode(this.readings(device));
                 if (dashboard) {
                     Object.assign(payload, settings(device.options));
                     if (data?.themeSupport === 1 && typeof device.options.dark_mode === "boolean") {
                         payload.darkMode = Number(device.options.dark_mode);
+                    } else if (extended) {
+                        // Keep the entity aligned even when there is no theme override.
+                        payload.darkMode = 2;
                     }
                 }
+                if (extended && (dashboard || weather)) payload.entity = sourceId(entity);
                 await endpoint.commandResponse(cluster, weather ? "forecast" : dashboard ? "dashboard" : "outside", payload,
                     {sendPolicy: "immediate", srcEndpoint: 1}, meta.zclTransactionSequenceNumber);
             } catch (error) {

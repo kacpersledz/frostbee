@@ -52,7 +52,27 @@ static jmp_buf done;
 #define ZB_ZCL_OTA_UPGRADE_VALUE_CB_ID 1
 #define ZB_ZCL_OTA_UPGRADE_STATUS_BUSY 2
 #define RET_OK 0
+#ifdef FROSTBEE_DISPLAY
+#define ZB_ZCL_OTA_UPGRADE_STATUS_OK 0
+#define ZB_ZCL_OTA_UPGRADE_STATUS_ERROR 6
+static bool ota_in_progress;
+static bool fail_transfer;
+static int aborts;
+#define zigbee_fota_abort() (++aborts)
+#define set_ota_poll_mode(enabled) (ota_in_progress = (enabled))
+#define dashboard_register()
+#define display_startup()
+#define display_run()
+static void zigbee_fota_zcl_cb(zb_bufid_t buf)
+{
+	(void)buf;
+	accepted++;
+	mock_cb.cb_param.ota_value_param.upgrade_status =
+		fail_transfer ? ZB_ZCL_OTA_UPGRADE_STATUS_ERROR : ZB_ZCL_OTA_UPGRADE_STATUS_OK;
+}
+#else
 #define zigbee_fota_zcl_cb(...) (++accepted)
+#endif
 #define k_work_init_delayable(...)
 #define device_is_ready(...) (++init_step != fail)
 #define adc_channel_setup(...) (++init_step == fail ? -1 : 0)
@@ -122,14 +142,21 @@ static void reject(int expected_writes)
 
 int main(void)
 {
-	for (fail = ADC_READY; fail <= FOTA_INIT; fail++) {
-		init_step = resets = 0;
+#ifdef FROSTBEE_DISPLAY
+	const int first = SENSOR_READY;
+#else
+	const int first = ADC_READY;
+#endif
+	for (fail = first; fail <= FOTA_INIT; fail++) {
+		init_step = first - 1;
+		resets = 0;
 		armed = false;
 		assert(startup() < 0 && armed && resets == 1 && !writes);
 	}
 	readback = 1;
-	for (fail = ADC_READY; fail <= NO_FAILURE; fail++) {
-		init_step = resets = 0;
+	for (fail = first; fail <= NO_FAILURE; fail++) {
+		init_step = first - 1;
+		resets = 0;
 		armed = false;
 		if (fail == BUTTON_INIT || fail == NO_FAILURE) {
 			/* Button failure and healthy confirmed startup both reach sleep. */
@@ -147,7 +174,8 @@ int main(void)
 	}
 	readback = fail = 0;
 	armed = false;
-	init_step = resets = 0;
+	init_step = first - 1;
+	resets = 0;
 	if (!setjmp(done)) {
 		startup();
 		assert(false);
@@ -213,14 +241,29 @@ int main(void)
 	ota->upgrade_status = ZB_ZCL_OTA_UPGRADE_STATUS_START;
 	ota_callback(0);
 	assert(accepted == 2);
+#ifdef FROSTBEE_DISPLAY
+	assert(ota_in_progress);
+#endif
 	ota->upgrade_status = ZB_ZCL_OTA_UPGRADE_STATUS_RECEIVE;
 	ota->upgrade.receive.file_offset = 12;
 	ota->upgrade.receive.data_length = 1;
 	ota->upgrade.receive.block_data[0] = 3 - CONFIG_ZIGBEE_FOTA_IMAGE_TYPE;
 	ota_callback(0);
 	assert(ota->upgrade_status == ZB_ZCL_OTA_UPGRADE_STATUS_ABORT && accepted == 2);
+#ifdef FROSTBEE_DISPLAY
+	assert(!ota_in_progress && aborts == 1);
+#endif
 	ota->upgrade_status = ZB_ZCL_OTA_UPGRADE_STATUS_RECEIVE;
 	ota->upgrade.receive.block_data[0] = CONFIG_ZIGBEE_FOTA_IMAGE_TYPE;
 	ota_callback(0);
 	assert(accepted == 3);
+#ifdef FROSTBEE_DISPLAY
+	ota->upgrade_status = ZB_ZCL_OTA_UPGRADE_STATUS_START;
+	ota_callback(0);
+	assert(ota_in_progress);
+	ota->upgrade_status = ZB_ZCL_OTA_UPGRADE_STATUS_RECEIVE;
+	fail_transfer = true;
+	ota_callback(0);
+	assert(!ota_in_progress);
+#endif
 }

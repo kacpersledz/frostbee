@@ -27,6 +27,7 @@ for profile in dev prod; do
     capture "$profile" custom FBE_WD_1
     grep -Fxq -- "-Dapp_EXTRA_CONF_FILE=$root/app/$profile.conf;$root/app/FBE_WD_1.conf" args
     grep -Fq 'FBE_WD_1.overlay' args
+    grep -Fxq -- "-Dmcuboot_DTC_OVERLAY_FILE=$root/app/sysbuild/mcuboot.overlay;$root/app/boards/retained.overlay" args
     if [[ $profile == prod ]]; then grep -Fq 'no-usb.overlay;' args; fi
 done
 "$root/scripts/build" dev custom unknown && exit 1 || [[ $? == 2 ]]

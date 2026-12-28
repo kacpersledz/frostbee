@@ -79,11 +79,13 @@ The 3.45 V full-charge threshold reflects the resting voltage of a charged cell.
 | Measurement | Sampling interval |
 |---|---|
 | All environmental channels on the selected model | 600 s (10 min) |
-| Battery voltage and estimated charge | 64,800 s (18 h) |
+| Battery voltage and estimated charge | TH 64,800 s (18 h), WD 86,400 s (24 h) |
 
 Sampling and Zigbee reporting are separate. The coordinator configures
 bindings, change thresholds and reporting intervals. The Zigbee2MQTT
-converter requests a 600–3600 s reporting window for environmental data.
+converter requests a 600–3600 s reporting window for TH and 600 s for WD.
+WD draws a Polish date and local time, indoor and outdoor measurements,
+five history plots and an hourly forecast. See the [WD dashboard and setup](docs/FBE_WD_1.md#dashboard).
 
 The main thread sleeps after initialization. The device normally polls its
 parent every 3,000 ms and keeps network state in ZBOSS NVRAM. PROD powers
@@ -169,6 +171,10 @@ The wrapper uses pristine west sysbuild for `nrf52840dongle/nrf52840`.
 Use dedicated output directories. Both images include the same
 `app/boards/partitions.dtsi`. Swap-by-move reserves a move page and
 a trailer page, leaving **450,560 bytes** for the signed image.
+The production Zigbee OTA file must be smaller than **300 KiB** for TH or
+**350 KiB** for WD. Both profiles check the signed slot capacity, image
+integrity, signature and complete SWD image. WD reserves the top 2 KiB
+of RAM in both the application and MCUboot.
 
 ### DEV and PROD profiles
 
@@ -252,6 +258,12 @@ openocd -f interface/stlink.cfg -f target/nrf52.cfg \
 
 For Zigbee2MQTT 2.13.0, enable `advanced.enable_external_js: true` in `configuration.yaml`, install the shared converter once for both models by copying [`frostbee.js`](zigbee2mqtt/frostbee.js) into the Zigbee2MQTT data directory's `external_converters/` subdirectory, and restart Zigbee2MQTT. See the integration guide for Docker and Home Assistant add-on instructions.
 
+For WD, also install [frostbee-display-extension.mjs](zigbee2mqtt/frostbee-display-extension.mjs)
+in `external_extensions/`. Update both files together and restart Zigbee2MQTT.
+The [forecast automation](docs/home-assistant-forecast.yaml) uses the existing
+Espressbee MQTT topic. Set the WD device's `weather_entity` to the same entity
+and run the automation once. [WD setup and troubleshooting](docs/FBE_WD_1.md#zigbee2mqtt-and-forecast)
+
 ## OTA Updates
 
 All models use manufacturer `0x1234`, endpoint 10 and 64-byte blocks.
@@ -309,7 +321,7 @@ ota:
 Frostbee is a **Sleepy End Device (SED)** in normal runtime, so parent polling is intentionally sparse to save battery.
 During OTA this can make transfer look stalled (very small progress and huge ETA), even when packaging and headers are correct.
 
-Current app runtime switches to a temporary OTA transfer mode when download progress starts:
+TH switches to temporary OTA transfer mode at the first progress event. WD switches when the SDK accepts the transfer and shows the OTA indicator. Both models then
 
 - remain a sleepy end device and reduce the parent poll interval from 3000 ms to
   500 ms with runtime-safe ZBOSS poll controls
@@ -349,7 +361,7 @@ in the [TH guide](docs/FBE_TH_1.md#hardware-validation) or
 2. Observe 600 s samples and configured reports for a full hour. Check
    short-button reporting. Test the five-second reset on a disposable pairing.
 3. Compare ADC voltage with a meter, check the LiFePO4 percentage and observe
-   the 18-hour battery cycle. For current measurements use PROD with USB
+   the 18-hour TH or 24-hour WD battery cycle. For current measurements use PROD with USB
    and the debugger disconnected. Include idle time, parent poll pulses
    and recovery after coordinator loss.
 4. Offer a wrong-type image and verify rejection. With a newer same-model
