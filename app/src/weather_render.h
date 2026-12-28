@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #pragma once
+#include <stdbool.h>
 #include <string.h>
 #include "weather_display.h"
 #include "panel.h"
@@ -60,7 +61,11 @@ static void format_screen(struct screen *s, struct weather w)
 		s->lines[i][5] += tenths % 10;
 	}
 	number(s->lines[2], w.pressure);
-	number(s->lines[3], (w.battery + 1) / 2);
+	if (w.battery <= 200) {
+		number(s->lines[3], (w.battery + 1) / 2);
+	} else {
+		memcpy(s->lines[3] + 2, "--", 2);
+	}
 }
 
 static void render_strip(const void *context, unsigned x, unsigned count, uint8_t *out)
@@ -90,4 +95,29 @@ static void render_strip(const void *context, unsigned x, unsigned count, uint8_
 			}
 		}
 	}
+}
+
+/* Only the consumer owns the last confirmed rendering. The fixed-size
+ * strings are fully initialized, including bytes after the terminators. */
+struct display_state {
+	struct screen visible;
+	bool valid;
+};
+
+static int display_update(struct display_state *state, struct weather values)
+{
+	struct screen next;
+
+	format_screen(&next, values);
+	if (state->valid && !memcmp(&next, &state->visible, sizeof(next))) {
+		return 0;
+	}
+	int rc = panel_refresh(render_strip, &next);
+
+	/* Even a shutdown failure can leave a different image on the glass. */
+	state->valid = rc == 0;
+	if (state->valid) {
+		state->visible = next;
+	}
+	return rc;
 }

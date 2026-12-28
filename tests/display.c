@@ -12,7 +12,8 @@
 #define gpio_pin_configure_dt(p, flags) 0
 struct spi_buf { uint8_t *buf; size_t len; };
 struct spi_buf_set { struct spi_buf *buffers; int count; };
-static int dc, reset, busy, spi;
+static int dc, reset, spi;
+static struct pin { int port, pin; } busy;
 static int64_t now;
 static int pulse, stuck, fail, n;
 static uint8_t commands[32], planes[2][12480];
@@ -20,15 +21,84 @@ static size_t used[2];
 
 static int64_t k_uptime_get(void) { return now; }
 static void k_msleep(int ms) { now += ms; }
-static int gpio_pin_get_dt(int *pin)
+#define ARG_UNUSED(x) (void)(x)
+#define BIT(x) (1U << (x))
+#define K_SEM_DEFINE(name, init, limit) int name = init
+#define K_MSEC(x) (x)
+#define GPIO_INT_DISABLE 0
+#define GPIO_INT_EDGE_BOTH 1
+#define GPIO_DISCONNECTED 0
+struct device;
+typedef unsigned gpio_port_pins_t;
+struct gpio_callback {
+	void (*handler)(const struct device *, struct gpio_callback *, gpio_port_pins_t);
+};
+static struct gpio_callback *registered;
+static bool armed, released, short_pulse, fail_arm, never_release;
+#define gpio_init_callback(cb, fn, mask) ((cb)->handler = (fn))
+
+static int gpio_add_callback(int port, struct gpio_callback *cb)
+{
+	(void)port;
+	assert(!registered);
+	registered = cb;
+	released = false;
+	return 0;
+}
+
+static int gpio_remove_callback(int port, struct gpio_callback *cb)
+{
+	(void)port;
+	assert(registered == cb && !armed);
+	registered = NULL;
+	return 0;
+}
+
+static int gpio_pin_interrupt_configure_dt(struct pin *pin, int mode)
+{
+	assert(pin == &busy && registered);
+	if (mode && fail_arm) {
+		return -EBUSY;
+	}
+	armed = mode;
+	return 0;
+}
+
+static int gpio_pin_configure(int port, int pin, int flags)
+{
+	assert(port == busy.port && pin == busy.pin && flags == GPIO_DISCONNECTED);
+	assert(!armed && !registered);
+	released = true;
+	return 0;
+}
+
+static void transition(void)
+{
+	assert(armed && registered);
+	registered->handler(NULL, registered, BIT(busy.pin));
+}
+
+static int gpio_pin_get_dt(struct pin *pin)
 {
 	assert(pin == &busy);
-	if (stuck) {
-		return stuck > 0;
+	return stuck ? stuck > 0 : pulse;
+}
+
+static void k_sem_reset(int *sem) { *sem = 0; }
+static void k_sem_give(int *sem) { *sem = 1; }
+static int k_sem_take(int *sem, int64_t timeout)
+{
+	if (!*sem && pulse && !never_release) {
+		now += 10;
+		pulse = 0;
+		transition();
 	}
-	int active = pulse;
-	pulse = 0;
-	return active;
+	if (!*sem) {
+		now += timeout;
+		return -EAGAIN;
+	}
+	*sem = 0;
+	return 0;
 }
 
 static int gpio_pin_set_dt(int *pin, int value)
@@ -51,7 +121,13 @@ static int spi_write_dt(int *bus, struct spi_buf_set *tx)
 		if (op == fail) {
 			return -EIO;
 		}
-		pulse = op == 4 || op == 0x12 || op == 2;
+		if (op == 4 || op == 0x12 || op == 2) {
+			if (!stuck) {
+				/* One coalesced interrupt, possibly already high at ISR entry. */
+				pulse = !short_pulse;
+				transition();
+			}
+		}
 		return 0;
 	}
 	int op = commands[n - 1];
@@ -78,11 +154,62 @@ static int run(struct screen *screen, int fault, int bad_opcode)
 	now = n = used[0] = used[1] = 0;
 	stuck = fault;
 	fail = bad_opcode;
-	return panel_refresh(render_strip, screen);
+	int rc = panel_refresh(render_strip, screen);
+	assert(!armed && !registered && released && !dc && !reset);
+	return rc;
+}
+
+/* Compile the actual pre-association producer against failing ADC reads. */
+#define FROSTBEE_PRESS_MIN_VALUE 300
+#define k_mutex_lock(m, t) assert(!locked++)
+#define k_mutex_unlock(m) assert(locked-- == 1)
+static int locked, battery_error, submissions;
+static struct weather queued;
+struct measurement_snapshot {
+	int16_t temperature, pressure;
+	uint16_t humidity;
+	uint8_t battery_voltage, battery_percentage;
+};
+static int read_sensor_once(struct measurement_snapshot *s)
+{
+	assert(locked);
+	s->temperature = 2100 + submissions;
+	s->humidity = 5000;
+	s->pressure = 1000;
+	return 0;
+}
+static int read_battery_once(uint8_t *voltage, uint8_t *charge)
+{
+	assert(locked);
+	*voltage = 32;
+	*charge = battery_error ? 0 : 150;
+	return battery_error;
+}
+void display_submit(struct weather values)
+{
+	assert(!locked);
+	queued = values;
+	submissions++;
+}
+#include "startup.h"
+
+static void test_battery_failure(void)
+{
+	battery_error = -EIO;
+	display_startup();
+	assert(submissions == 1 && queued.temperature == 2100);
+	assert(queued.battery == BATTERY_UNAVAILABLE);
+	battery_error = 0;
+	display_startup();
+	assert(queued.battery == 150);
+	battery_error = -EIO;
+	display_startup();
+	assert(queued.temperature == 2102 && queued.battery == 150);
 }
 
 int main(void)
 {
+	test_battery_failure();
 	struct screen s;
 	format_screen(&s, (struct weather){-5, 9999, 1013, 151});
 	assert(!strcmp(s.lines[0], "  -0.1 *C"));
@@ -101,4 +228,51 @@ int main(void)
 	assert(run(&s, 0, 0x12) == -EIO);
 	assert(commands[n - 2] == 2 && commands[n - 1] == 7);
 	assert(run(&s, 0, -1) == 0);
+	short_pulse = true;
+	assert(run(&s, 0, -1) == 0 && now == 5);
+	assert(run(&s, -1, -1) == -ETIMEDOUT);
+	short_pulse = false;
+	never_release = true;
+	assert(run(&s, 0, -1) == -ETIMEDOUT && now < 10100);
+	never_release = false;
+	fail_arm = true;
+	assert(run(&s, 0, -1) == -EBUSY && !n);
+	fail_arm = false;
+	assert(run(&s, 0, 2) == -EIO && commands[n - 1] == 7);
+
+	struct weather w = {2100, 5000, 1000, BATTERY_UNAVAILABLE};
+	format_screen(&s, w);
+	assert(!strcmp(s.lines[3], "  -- % BAT"));
+	assert(!strcmp(s.lines[0], "  21.0 *C"));
+	weather_battery(&w, 0);
+	format_screen(&s, w);
+	assert(!strcmp(s.lines[3], "   0 % BAT"));
+	weather_battery(&w, 130);
+	weather_battery(&w, BATTERY_UNAVAILABLE);
+	assert(w.battery == 130);
+	weather_battery(&w, 120);
+	assert(w.battery == 120);
+
+	struct display_state state = {0};
+	n = used[0] = used[1] = 0;
+	fail = -1;
+	assert(!display_update(&state, w) && n == 9);
+	n = used[0] = used[1] = 0;
+	assert(!display_update(&state, w) && !n);
+	w.temperature += 4;
+	w.humidity += 1;
+	w.battery--;
+	assert(!display_update(&state, w) && !n);
+	w.temperature++;
+	fail = 0x12;
+	assert(display_update(&state, w) == -EIO && n && !state.valid);
+	fail = -1;
+	n = used[0] = used[1] = 0;
+	assert(!display_update(&state, w) && n == 9);
+	n = used[0] = used[1] = 0;
+	w.pressure++;
+	assert(!display_update(&state, w) && n == 9);
+	state = (struct display_state){0};
+	n = used[0] = used[1] = 0;
+	assert(!display_update(&state, w) && n == 9);
 }

@@ -1,7 +1,9 @@
 # FBE_WD_1 · Weather Display 1
 
 This first nRF52840 revision of `FBE_WD_1` measures temperature, relative
-humidity and local atmospheric pressure. It also shows these readings and battery charge on e-paper.
+humidity and local atmospheric pressure. It also shows these readings and
+battery charge on e-paper. The maintainer verified the GPIO wiring, UC8253C
+display operation and full refresh on the WeAct 3.7-inch monochrome module.
 
 Select `FBE_WD_1` explicitly when [building](../README.md#hardware-selection).
 The [hardware overlay](../app/boards/FBE_WD_1.overlay) selects the BME280.
@@ -113,12 +115,38 @@ temperature waveform. This build uses full refreshes only.
 A 416 × 240 one-bit plane is 12,480 bytes. Each plane is rendered from the
 same snapshot in 26 strips of 480 bytes on the existing main stack. A
 single-entry queue keeps the latest sample while the panel is occupied.
-Startup takes one extra sensor and ADC reading before joining. Subsequent
-updates use committed readings after joining, periodic sampling or a short
-press. Battery percentage follows the existing half-percent ZCL value rounded
-to whole percent. A failed transfer or BUSY timeout leaves the visible state
-uncertain. Recovery attempts reset and shutdown when safe. The next sample
-starts a fresh full update. Each BUSY wait is bounded to five seconds.
+The producer merges sensor and battery readings before queueing each copy.
+Startup queues a screen before enabling Zigbee, so no coordinator is needed.
+The main thread compares formatted text, including units and placeholders,
+against the last successful screen. Joining or pressing the button with the
+same displayed values leaves the panel asleep. A reboot or any refresh
+failure invalidates the comparison and forces a full update on the next sample.
+
+Battery charge is rounded from half-percent ZCL units. An unavailable ADC
+shows `-- % BAT` until the first valid reading. Later failures preserve that
+reading, including a real 0%. ADC setup failures are retried on the next
+scheduled or requested battery read. Display updates do not alter Zigbee
+attribute commits, the button report's all-or-nothing checks or OTA trial
+confirmation requirements.
+
+### BUSY and shutdown
+
+The UC8253C A0.6 datasheet (RST_N, Power ON/OFF Sequence and BUSY_N Signal)
+specifies at least 50 µs reset low and more than 1 ms after release. We keep
+Espressbee's 2 ms for each. PON, DRF and POF assert BUSY low and return high
+on completion. The table gives no minimum pulse width. The 200 µs delay after
+DRF assertion applies to status reads, which this write-only connection omits.
+
+The driver arms a temporary GPIOTE interrupt on both edges before reset.
+Starting from idle, it clears the event semaphore before each of the three
+commands. Even a pulse completed during the SPI write leaves a pending event.
+The thread sleeps until an event and checks for a high level before proceeding.
+A missing edge or stuck low times out in five seconds per wait. Recovery may
+add further bounded waits for reset and power-off. After a successful refresh
+the driver sends power-off and the deep sleep key. On exit it disables the
+interrupt, unregisters the callback and disconnects BUSY. This last step
+frees the Nordic channel and removes the pull-up. CS and RESET idle high,
+D/C low. No display interrupt is needed between updates.
 
 ### Bench procedure
 
@@ -129,13 +157,16 @@ starts a fresh full update. Each BUSY wait is bounded to five seconds.
 
    ```sh
    openocd -f interface/stlink.cfg -f target/nrf52.cfg \
-     -c "init; reset halt; nrf5 mass_erase; program build-epd-FBE_WD_1-dev/frostbee_complete.hex verify reset exit"
+     -c "init; reset halt; nrf5 mass_erase; program build-review82-FBE_WD_1-dev/frostbee_complete.hex verify reset exit"
    ```
 
 2. Boot without a coordinator. Check the first full refresh, landscape
    orientation, black text on white, negative temperatures and units.
    Compare against DEV readings. Pair and repeat after a short press and
-   the 600-second cycle. Check Zigbee reports during refresh.
+   the 600-second cycle. Expect no flash for identical displayed values.
+   Change a reading past the displayed precision and verify one refresh.
+   Check Zigbee reports during refresh. With an ADC read failure injected,
+   verify the placeholder at boot and retention after a successful read.
 3. On a logic analyzer check reset low for at least 2 ms, PSR 1F 0D,
    TRES F0 01 A0, CDI 97, identical 12,480-byte planes at 10 and 13,
    then 04, 12 and 02 each followed by BUSY low then high, and 07 A5.
@@ -146,5 +177,7 @@ starts a fresh full update. Each BUSY wait is bounded to five seconds.
    operation. Restore wiring and verify recovery. Repeat with the WD PROD
    image and check pairing, battery and button behavior on TH separately.
 
-The command and checks above are for local testing. Optical output, actual
-pin access, pulse timing, supply margin and sleep current remain unverified.
+The maintainer's confirmation covers the original wiring and full-refresh
+implementation. Recheck the revised BUSY handling and duplicate suppression
+on hardware. Partial refresh, display sleep current, average device power,
+disconnected-panel behavior, real-device OTA and rollback remain unverified.

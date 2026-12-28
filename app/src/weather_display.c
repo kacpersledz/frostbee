@@ -18,12 +18,11 @@ void display_submit(struct weather values)
 void display_run(void)
 {
 	struct weather values;
-	struct screen screen;
+	struct display_state state = {0};
 
 	for (;;) {
 		if (k_msgq_get(&readings, &values, K_FOREVER) == 0) {
-			format_screen(&screen, values);
-			int rc = panel_refresh(render_strip, &screen);
+			int rc = display_update(&state, values);
 
 			if (rc < 0) {
 				LOG_WRN("Panel update failed: %d", rc);
