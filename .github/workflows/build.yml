@@ -23,6 +23,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: sh repo/tests/battery.sh && sh repo/tests/trial.sh && bash repo/tests/variants.sh
+      - run: sh repo/tests/display.sh
       - run: python3 repo/tests/package_release.py
       - run: repo/scripts/setup
       - run: repo/scripts/build dev build ${{ matrix.model }}

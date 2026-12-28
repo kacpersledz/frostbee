@@ -45,6 +45,9 @@ extern zb_af_endpoint_desc_t zigbee_fota_client_ep;
 
 #include "zb_frostbee.h"
 #include "battery.h"
+#ifdef FROSTBEE_DISPLAY
+#include "weather_display.h"
+#endif
 
 LOG_MODULE_REGISTER(frostbee, LOG_LEVEL_INF);
 
@@ -383,6 +386,10 @@ static int read_sensor_once(struct measurement_snapshot *sample)
 	return 0;
 }
 
+#ifdef FROSTBEE_DISPLAY
+static bool adc_configured;
+#endif
+
 static int read_battery_once(zb_uint8_t *battery_zcl, zb_uint8_t *battery_pct_zcl)
 {
 	int ret;
@@ -394,6 +401,16 @@ static int read_battery_once(zb_uint8_t *battery_zcl, zb_uint8_t *battery_pct_zc
 		return -ENODEV;
 	}
 
+#ifdef FROSTBEE_DISPLAY
+	/* Retry setup on the normal battery schedule after a startup failure. */
+	if (!adc_configured) {
+		ret = adc_channel_setup(adc_dev, &adc_cfg);
+		if (ret < 0) {
+			return ret;
+		}
+		adc_configured = true;
+	}
+#endif
 	for (int i = 0; i < 5; i++) {
 		ret = adc_read(adc_dev, &adc_seq);
 		if (ret < 0) {
@@ -601,6 +618,41 @@ static int commit_measurement_snapshot(const struct measurement_snapshot *values
 	return -EIO;
 }
 
+#ifdef FROSTBEE_DISPLAY
+/* Startup runs before zigbee_enable(). Afterwards the Zigbee thread is
+ * the sole producer. The display thread only sees copies from the queue. */
+static struct weather latest = { .battery = BATTERY_UNAVAILABLE };
+
+static void record_environment(const struct measurement_snapshot *sample)
+{
+	latest.temperature = sample->temperature;
+	latest.humidity = sample->humidity;
+	latest.pressure = sample->pressure;
+}
+
+static void display_latest(void)
+{
+	if (latest.pressure >= FROSTBEE_PRESS_MIN_VALUE) {
+		display_submit(latest);
+	}
+}
+
+static void display_startup(void)
+{
+	struct measurement_snapshot sample;
+
+	k_mutex_lock(&sensor_mutex, K_FOREVER);
+	if (read_sensor_once(&sample) == 0) {
+		record_environment(&sample);
+	}
+	if (read_battery_once(&sample.battery_voltage, &sample.battery_percentage) == 0) {
+		weather_battery(&latest, sample.battery_percentage);
+	}
+	k_mutex_unlock(&sensor_mutex);
+	display_latest();
+}
+#endif
+
 static int sensor_report(void)
 {
 	struct measurement_snapshot sample;
@@ -611,6 +663,9 @@ static int sensor_report(void)
 	if (ret < 0) {
 		LOG_ERR("Sensor read failed: %d", ret);
 	} else {
+#ifdef FROSTBEE_DISPLAY
+		record_environment(&sample);
+#endif
 		ret = commit_sensor_values(&sample);
 	}
 	k_mutex_unlock(&sensor_mutex);
@@ -628,6 +683,9 @@ static int battery_report(void)
 	if (ret < 0) {
 		LOG_ERR("Battery read failed: %d", ret);
 	} else {
+#ifdef FROSTBEE_DISPLAY
+		weather_battery(&latest, percentage);
+#endif
 		ret = commit_battery_values(voltage, percentage);
 	}
 	k_mutex_unlock(&sensor_mutex);
@@ -805,6 +863,15 @@ static bool button_report_begin(void)
 	sensor_ret = read_sensor_once(&button_report.values);
 	battery_ret = read_battery_once(&button_report.values.battery_voltage,
 		&button_report.values.battery_percentage);
+#ifdef FROSTBEE_DISPLAY
+	if (!sensor_ret) {
+		record_environment(&button_report.values);
+	}
+	if (!battery_ret) {
+		weather_battery(&latest, button_report.values.battery_percentage);
+	}
+	display_latest();
+#endif
 	if (sensor_ret < 0 || battery_ret < 0) {
 		k_mutex_unlock(&sensor_mutex);
 		button_report.measurement_failed++;
@@ -876,6 +943,9 @@ static void sensor_periodic(zb_bufid_t bufid)
 	}
 	if (!ota_in_progress) {
 		(void)sensor_report();
+#ifdef FROSTBEE_DISPLAY
+		display_latest();
+#endif
 	}
 	ZB_SCHEDULE_APP_ALARM(sensor_periodic, 0,
 			      (zb_time_t)SENSOR_READ_INTERVAL_S *
@@ -890,6 +960,9 @@ static void battery_periodic(zb_bufid_t bufid)
 	}
 	if (!ota_in_progress) {
 		(void)battery_report();
+#ifdef FROSTBEE_DISPLAY
+		display_latest();
+#endif
 	}
 	ZB_SCHEDULE_APP_ALARM(battery_periodic, 0,
 			      (zb_time_t)BATTERY_READ_INTERVAL_S *
@@ -1429,6 +1502,9 @@ static void network_ready_after_signal(zb_zdo_app_signal_type_t sig)
 	} else {
 		measurement_update();
 	}
+#ifdef FROSTBEE_DISPLAY
+	display_latest();
+#endif
 	schedule_periodic_alarms();
 }
 
@@ -1556,6 +1632,7 @@ static int initialize(void)
 	try_enable_usb_logs();
 #endif
 
+#ifndef FROSTBEE_DISPLAY
 	if (!device_is_ready(adc_dev)) {
 		LOG_ERR("ADC not ready");
 		return -ENODEV;
@@ -1567,6 +1644,7 @@ static int initialize(void)
 		return ret;
 	}
 
+#endif
 	if (!device_is_ready(env_sensor)) {
 		LOG_ERR("Environmental sensor not ready");
 		return -ENODEV;
@@ -1598,6 +1676,9 @@ static int initialize(void)
 
 	ZB_AF_REGISTER_DEVICE_CTX(&frostbee_ctx);
 
+#ifdef FROSTBEE_DISPLAY
+	display_startup();
+#endif
 	zigbee_enable();
 
 	LOG_INF("Zigbee enabled (%s, sensor=%us battery=%us)",
@@ -1624,6 +1705,9 @@ int main(void)
 		return ret;
 	}
 
+#ifdef FROSTBEE_DISPLAY
+	display_run();
+#endif
 	while (1) {
 		k_sleep(K_FOREVER);
 	}

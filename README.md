@@ -17,12 +17,11 @@ appears in the Zigbee Basic cluster, the build command and release filenames.
 | Temperature and relative humidity | Yes | Yes |
 | Local atmospheric pressure | No | Yes, in hPa |
 | Battery voltage and estimated charge | LiFePO4 | LiFePO4 |
-| Display support | None | Planned, currently absent |
+| Display support | None | WeAct UC8253C (wiring and full refresh confirmed by maintainer) |
 | OTA image type | `0x0001` | `0x0002` |
 | Build profiles | DEV and PROD | DEV and PROD |
 
-**Weather Display 1 currently has no display functionality.** Its measurements
-are available over Zigbee. Neither model supports Li-ion or Li-Po charge
+Neither model supports Li-ion or Li-Po charge
 estimation.
 
 For wiring, PCB details and bench checks, see the [TH guide](docs/FBE_TH_1.md)
