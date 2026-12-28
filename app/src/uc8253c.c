@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// WeAct 370BW OTP sequence from qxtno/espressbee-display d70b014.
+// WeAct 370BW monochrome OTP sequence.
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/spi.h>
 #include <zephyr/kernel.h>

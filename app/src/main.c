@@ -619,22 +619,26 @@ static int commit_measurement_snapshot(const struct measurement_snapshot *values
 }
 
 #ifdef FROSTBEE_DISPLAY
-/* Startup runs before zigbee_enable(). Afterwards the Zigbee thread is
- * the sole producer. The display thread only sees copies from the queue. */
+/* After startup only Zigbee writes this snapshot. The display receives copies. */
 static struct weather latest = { .battery = BATTERY_UNAVAILABLE };
 
-static void record_environment(const struct measurement_snapshot *sample)
+static void record_environment(int result, const struct measurement_snapshot *sample)
 {
+	if (result != 0) {
+		if (latest.environment == ENV_VALID) {
+			latest.environment = ENV_STALE;
+		}
+		return;
+	}
 	latest.temperature = sample->temperature;
 	latest.humidity = sample->humidity;
 	latest.pressure = sample->pressure;
+	latest.environment = ENV_VALID;
 }
 
 static void display_latest(void)
 {
-	if (latest.pressure >= FROSTBEE_PRESS_MIN_VALUE) {
-		display_submit(latest);
-	}
+	display_submit(latest);
 }
 
 static void display_startup(void)
@@ -642,9 +646,7 @@ static void display_startup(void)
 	struct measurement_snapshot sample;
 
 	k_mutex_lock(&sensor_mutex, K_FOREVER);
-	if (read_sensor_once(&sample) == 0) {
-		record_environment(&sample);
-	}
+	record_environment(read_sensor_once(&sample), &sample);
 	if (read_battery_once(&sample.battery_voltage, &sample.battery_percentage) == 0) {
 		weather_battery(&latest, sample.battery_percentage);
 	}
@@ -660,12 +662,12 @@ static int sensor_report(void)
 
 	k_mutex_lock(&sensor_mutex, K_FOREVER);
 	ret = read_sensor_once(&sample);
+#ifdef FROSTBEE_DISPLAY
+	record_environment(ret, &sample);
+#endif
 	if (ret < 0) {
 		LOG_ERR("Sensor read failed: %d", ret);
 	} else {
-#ifdef FROSTBEE_DISPLAY
-		record_environment(&sample);
-#endif
 		ret = commit_sensor_values(&sample);
 	}
 	k_mutex_unlock(&sensor_mutex);
@@ -864,9 +866,7 @@ static bool button_report_begin(void)
 	battery_ret = read_battery_once(&button_report.values.battery_voltage,
 		&button_report.values.battery_percentage);
 #ifdef FROSTBEE_DISPLAY
-	if (!sensor_ret) {
-		record_environment(&button_report.values);
-	}
+	record_environment(sensor_ret, &button_report.values);
 	if (!battery_ret) {
 		weather_battery(&latest, button_report.values.battery_percentage);
 	}
