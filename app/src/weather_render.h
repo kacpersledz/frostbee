@@ -8,10 +8,11 @@
 struct screen {
 	char temperature[7], humidity[4], pressure[6];
 	uint8_t charge_width;
-	bool inverted;
+	bool stale, inverted;
 };
 
-static char *integer_text(char *dst, unsigned value)
+/* The range checks below limit the integer parts to 2, 3 and 4 digits. */
+static char *integer_text(char *dst, uint16_t value)
 {
 	unsigned divisor = 1;
 	while (value / divisor >= 10)
@@ -27,15 +28,23 @@ static char *integer_text(char *dst, unsigned value)
 
 static void format_screen(struct screen *s, struct weather w)
 {
-	*s = (struct screen){.inverted = w.inverted,
-			     .charge_width = w.battery <= 200 ? (w.battery * 24 + 100) / 200
-							      : BATTERY_UNAVAILABLE};
-	if (!w.environment_valid) {
+	*s = (struct screen){.inverted = w.inverted, .charge_width = BATTERY_UNAVAILABLE};
+	if (w.battery <= 200) {
+		s->charge_width = (w.battery * 24 + 100) / 200;
+		if (w.battery && !s->charge_width) {
+			s->charge_width = 1;
+		}
+	}
+	/* Reject the entire snapshot if any BME280 channel is out of range. */
+	if ((w.environment != ENV_VALID && w.environment != ENV_STALE) ||
+	    w.temperature < -4000 || w.temperature > 8500 || w.humidity > 10000 ||
+	    w.pressure < 300 || w.pressure > 1100) {
 		strcpy(s->temperature, "--");
 		strcpy(s->humidity, "--");
 		strcpy(s->pressure, "--");
 		return;
 	}
+	s->stale = w.environment == ENV_STALE;
 	int t = w.temperature;
 	unsigned tenths = ((t < 0 ? -t : t) + 5) / 10;
 	char *p = s->temperature;
@@ -43,9 +52,10 @@ static void format_screen(struct screen *s, struct weather w)
 		*p++ = '-';
 	p = integer_text(p, tenths / 10);
 	*p++ = '.';
-	*p = '0' + tenths % 10;
+	*p++ = '0' + tenths % 10;
+	*p = '\0';
 	integer_text(s->humidity, (w.humidity + 50) / 100);
-	integer_text(s->pressure, (uint16_t)w.pressure);
+	integer_text(s->pressure, w.pressure);
 }
 
 struct strip {
@@ -170,6 +180,9 @@ static void number(struct strip *f, int x, int y, int width, int height, const c
 			bar(f, start, y + (*s == '.' ? height - 3 : height / 2), w, 3);
 			continue;
 		}
+		if (*s < '0' || *s > '9') {
+			continue;
+		}
 		for (int j = 0; j < height; ++j) {
 			unsigned bits = digits[*s - '0'][j * 11 / height];
 			for (int i = 0; i < w; ++i) {
@@ -242,6 +255,10 @@ static void render_strip(const void *context, unsigned x, unsigned count, uint8_
 	struct strip *f = &strip;
 	memset(out, 0xff, count * COLUMN_BYTES);
 	layout(f);
+	if (s->stale) {
+		sprite(f, 94, 86, hourglass);
+		sprite(f, 321, 177, hourglass);
+	}
 	sprite(f, 8, 4, date_missing);
 	sprite(f, 376, 4, battery_icon);
 	if (s->charge_width == BATTERY_UNAVAILABLE)

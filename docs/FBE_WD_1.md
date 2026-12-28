@@ -61,8 +61,9 @@ binding and configuration.
 The **WEW.** section shows indoor temperature to 0.1 °C and relative humidity
 to 1%. The gauge shows local pressure in whole hPa. The battery outline fills
 from the right using the existing half-percent Zigbee charge estimate,
-rounded to 24 pixels. An empty outline means zero visible fill. A question
-mark means the ADC has yet to supply a valid estimate.
+rounded to 24 pixels. Any positive charge fills at least one pixel. An empty
+outline means 0% and a question mark means no valid estimate yet. A failed
+battery read retains the last valid estimate independently of the BME280.
 
 The header reserves space for the Polish weekday, day and month (for example
 “środa, 8 października”). Dashes stand in for the date, **ZEW.** outdoor
@@ -74,15 +75,31 @@ feed the dashboard yet.
 
 [Missing local sample](dashboard/missing.png) ·
 [Low battery and negative temperature](dashboard/low.png) ·
-[Unknown battery](dashboard/unknown.png)
+[Unknown battery](dashboard/unknown.png) ·
+[Minimum readings](dashboard/minimum.png) ·
+[Maximum readings](dashboard/maximum.png)
+
+### Reading status
+
+![Stale readings](dashboard/stale.png)
+![Inverted stale readings](dashboard/stale-dark.png)
+
+The three BME280 channels share a state in the queued
+[snapshot](../app/src/weather_display.h) because they are sampled together.
+
+| State | What appears on the dashboard |
+|---|---|
+| Unavailable | Before any successful read, dashes replace all three numbers. The dashboard and battery indicator still appear at startup. |
+| Valid | A successful read displays the current values without hourglasses. |
+| Stale | A failed read after a success keeps all three previous values. Hourglasses beside WEW. and pressure flag the retained readings. |
+
+The hourglasses reflect the most recent measurement attempt, with no age
+threshold. A successful read removes both even when the rounded values stay
+the same. Repeated failures alone leave a successfully drawn screen asleep.
+Battery changes can still update it. Zigbee delivery and OTA confirmation do
+not determine the displayed state.
 
 ### Rendering and previews
-
-The display queue carries a [snapshot](../app/src/weather_display.h).
-The three BME280 channels share a validity flag because a read succeeds or
-fails as a group. Startup still waits for the first successful local sample
-before submitting a screen. Later failed reads retain the last good values.
-The missing-sample fixture exercises the renderer independently of this policy.
 
 The [renderer](../app/src/weather_render.h) formats integers once, scales
 the bold numerals to their allotted boxes and draws packed monochrome
@@ -94,7 +111,10 @@ invalidate a successful screen.
 
 Run from the repository root with a C11 compiler. The optional directory
 argument writes binary PBMs from the actual panel source. ImageMagick
-converts these to the PNGs above.
+converts these to the PNGs above. The host compares 16-column strips with
+13-column strips rendered in reverse order. This checks that the renderer
+can produce arbitrary columns. The controller still performs only full
+refreshes. These previews cannot verify physical refresh, contrast or sleep.
 
 ```sh
 out=$(mktemp -d)
@@ -176,8 +196,8 @@ A 416 × 240 one-bit plane is 12,480 bytes. Each plane is rendered from the
 same snapshot in 26 strips of 480 bytes on the existing main stack. A
 single-entry queue keeps the latest sample while the panel is occupied.
 The producer merges sensor and battery readings before queueing each copy.
-On a successful read, startup queues a screen before enabling Zigbee, so no coordinator is needed.
-The main thread compares the formatted snapshot
+Startup queues a screen before enabling Zigbee, even if both reads fail.
+The main thread compares the formatted snapshot, including the stale flag,
 against the last successful screen. Joining or pressing the button with the
 same displayed values leaves the panel asleep. A reboot or any refresh
 failure invalidates the comparison and forces a full update on the next sample.
@@ -210,32 +230,39 @@ D/C low. No display interrupt is needed between updates.
 
 1. Check VCC and the wiring above with power removed before connecting the
    module. Attach ST-Link SWDIO, SWDCLK and ground. From the repository root,
-   flash the local WD DEV image below. **Mass erase clears network credentials
-   and existing firmware.** The complete image includes the MBR and MCUboot.
+   build the WD PROD image with the [local SDK](../README.md#hardware-selection)
+   environment active. Use the intended signing key for OTA compatibility.
+   The SDK default is a public test key. The complete image includes the
+   MBR and MCUboot. **Mass erase clears network credentials and firmware.**
 
    ```sh
+   scripts/build prod build-FBE_WD_1-prod FBE_WD_1
    openocd -f interface/stlink.cfg -f target/nrf52.cfg \
-     -c "init; reset halt; nrf5 mass_erase; program build-review82-FBE_WD_1-dev/frostbee_complete.hex verify reset exit"
+     -c "init; reset halt; nrf5 mass_erase; program build-FBE_WD_1-prod/frostbee_complete.hex verify reset exit"
    ```
 
 2. Boot without a coordinator. Check the first full refresh, landscape
    orientation, black text on white, negative temperatures and units.
-   Compare against DEV readings. Pair and repeat after a short press and
+   Compare against the reported values. Pair and repeat after a short press and
    the 600-second cycle. Expect no flash for identical displayed values.
    Change a reading past the displayed precision and verify one refresh.
    Check Zigbee reports during refresh. With an ADC read failure injected,
    verify the placeholder at boot and retention after a successful read.
+   Use a DEV fixture to fail the first BME280 read, recover, then fail twice.
+   Check the transition from dashes to numbers to two hourglasses. Check
+   that the second failure skips refresh and an identical good sample
+   clears both hourglasses.
 3. On a logic analyzer check reset low for at least 2 ms, PSR 1F 0D,
    TRES F0 01 A0, CDI 97, identical 12,480-byte planes at 10 and 13,
    then 04, 12 and 02 each followed by BUSY low then high, and 07 A5.
-   Check the image persists and measure current before and after sleep.
+   Check that the image persists after deep sleep.
 4. Power down between wiring changes. Boot with the panel removed and
    separately with the MCU BUSY input grounded while disconnected from the
    panel output. Expect a DEV warning, continued reports and normal button
-   operation. Restore wiring and verify recovery. Repeat with the WD PROD
-   image and check pairing, battery and button behavior on TH separately.
+   operation. Restore wiring and verify recovery. Check pairing, battery and button
+   behavior on TH separately.
 
-The maintainer's confirmation covers the original wiring and full-refresh
-implementation. Recheck the revised BUSY handling and duplicate suppression
-on hardware. Partial refresh, display sleep current, average device power,
+The earlier bench results cover the original wiring and full refresh.
+The dashboard, failure transitions and duplicate suppression still need
+hardware validation. Partial refresh, display sleep current, average device power,
 disconnected-panel behavior, real-device OTA and rollback remain unverified.

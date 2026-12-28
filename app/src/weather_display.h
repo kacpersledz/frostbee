@@ -3,12 +3,18 @@
 #include <stdint.h>
 #include <stdbool.h>
 
+enum environment_state {
+	ENV_UNAVAILABLE,
+	ENV_VALID,
+	ENV_STALE,
+};
+
 struct weather {
 	int16_t temperature; /* hundredths °C */
 	uint16_t humidity;   /* hundredths % */
 	int16_t pressure;    /* hPa */
 	uint8_t battery;     /* half % */
-	bool environment_valid; /* BME280 channels sampled together */
+	uint8_t environment; /* enum environment_state, shared by all three channels */
 	bool inverted;
 };
 

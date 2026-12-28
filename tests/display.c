@@ -162,7 +162,8 @@ static int run(struct screen *screen, int fault, int bad_opcode)
 /* Compile the actual pre-association producer against failing ADC reads. */
 #define k_mutex_lock(m, t) assert(!locked++)
 #define k_mutex_unlock(m) assert(locked-- == 1)
-static int locked, battery_error, submissions;
+static int locked, battery_error, submissions, sensor_error, commits;
+static int16_t temperature = 2100;
 static struct weather queued;
 struct measurement_snapshot {
 	int16_t temperature, pressure;
@@ -172,9 +173,15 @@ struct measurement_snapshot {
 static int read_sensor_once(struct measurement_snapshot *s)
 {
 	assert(locked);
-	s->temperature = 2100 + submissions;
+	s->temperature = temperature;
 	s->humidity = 5000;
 	s->pressure = 1000;
+	return sensor_error;
+}
+static int commit_sensor_values(const struct measurement_snapshot *s)
+{
+	assert(locked && !sensor_error && s->temperature == temperature);
+	commits++;
 	return 0;
 }
 static int read_battery_once(uint8_t *voltage, uint8_t *charge)
@@ -190,20 +197,81 @@ void display_submit(struct weather values)
 	queued = values;
 	submissions++;
 }
+#define FROSTBEE_DISPLAY
+#define LOG_ERR(...) ((void)0)
 #include "startup.h"
 
 static void test_battery_failure(void)
 {
 	battery_error = -EIO;
 	display_startup();
-	assert(submissions == 1 && queued.environment_valid && queued.temperature == 2100);
+	assert(submissions == 1 && queued.environment == ENV_VALID && queued.temperature == 2100);
 	assert(queued.battery == BATTERY_UNAVAILABLE);
 	battery_error = 0;
 	display_startup();
 	assert(queued.battery == 150);
 	battery_error = -EIO;
+	temperature = 2102;
 	display_startup();
 	assert(queued.temperature == 2102 && queued.battery == 150);
+}
+
+static void expect_update(struct display_state *state, bool refresh)
+{
+	n = used[0] = used[1] = 0;
+	assert(display_update(state, queued) == 0);
+	assert(n == (refresh ? 9 : 0));
+}
+
+static void test_environment(void)
+{
+	struct display_state state = {0};
+
+	latest = (struct weather){.battery = BATTERY_UNAVAILABLE};
+	sensor_error = -EIO;
+	battery_error = 0;
+	submissions = 0;
+	fail = -1;
+	display_startup();
+	assert(submissions == 1 && queued.environment == ENV_UNAVAILABLE);
+	assert(queued.battery == 150);
+	expect_update(&state, true);
+	assert(!strcmp(state.visible.temperature, "--") && !state.visible.stale);
+
+	weather_battery(&latest, 120);
+	display_latest();
+	expect_update(&state, true);
+	assert(state.visible.charge_width == 14);
+	assert(sensor_report() == -EIO);
+	display_latest();
+	expect_update(&state, false);
+
+	sensor_error = 0;
+	assert(sensor_report() == 0);
+	display_latest();
+	assert(queued.environment == ENV_VALID);
+	expect_update(&state, true);
+	struct screen good = state.visible;
+
+	sensor_error = -EIO;
+	temperature = -4000;
+	for (int i = 0; i < 2; ++i) {
+		assert(sensor_report() == -EIO);
+		display_latest();
+		assert(queued.environment == ENV_STALE);
+		expect_update(&state, i == 0);
+		assert(state.visible.stale);
+		assert(!strcmp(state.visible.temperature, good.temperature));
+		assert(!strcmp(state.visible.humidity, good.humidity));
+		assert(!strcmp(state.visible.pressure, good.pressure));
+	}
+	sensor_error = 0;
+	temperature = 2102;
+	assert(sensor_report() == 0);
+	display_latest();
+	expect_update(&state, true);
+	assert(!memcmp(&state.visible, &good, sizeof(good)));
+	assert(commits == 2);
 }
 
 #include "dashboard_preview.h"
@@ -211,9 +279,10 @@ static void test_battery_failure(void)
 int main(int argc, char **argv)
 {
 	test_battery_failure();
+	test_environment();
 	test_dashboard(argc > 1 ? argv[1] : NULL);
 	struct screen s;
-	format_screen(&s, (struct weather){-5, 9999, 1013, 151, true, false});
+	format_screen(&s, (struct weather){-5, 9999, 1013, 151, ENV_VALID, false});
 	assert(!strcmp(s.temperature, "-0.1"));
 	assert(!strcmp(s.humidity, "100"));
 	assert(!strcmp(s.pressure, "1013"));
@@ -242,7 +311,7 @@ int main(int argc, char **argv)
 	fail_arm = false;
 	assert(run(&s, 0, 2) == -EIO && commands[n - 1] == 7);
 
-	struct weather w = {2100, 5000, 1000, BATTERY_UNAVAILABLE, true, false};
+	struct weather w = {2100, 5000, 1000, BATTERY_UNAVAILABLE, ENV_VALID, false};
 	format_screen(&s, w);
 	assert(s.charge_width == BATTERY_UNAVAILABLE);
 	assert(!strcmp(s.temperature, "21.0"));
