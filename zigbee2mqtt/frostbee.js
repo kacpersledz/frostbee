@@ -15,7 +15,7 @@ const outside = {
     attributes: {},
     commands: {
         requestForecast: {name: "requestForecast", ID: 2, parameters: [optional("sourceSupport")], response: 3},
-        requestDashboard: {name: "requestDashboard", ID: 4, parameters: [optional("themeSupport"), optional("sourceSupport")], response: 5},
+        requestDashboard: {name: "requestDashboard", ID: 4, parameters: [optional("themeSupport"), optional("sourceSupport"), optional("clockSupport")], response: 5},
         requestOutside: {name: "requestOutside", ID: 0, parameters: [], response: 1},
     },
     commandsResponse: {
@@ -42,7 +42,7 @@ const outside = {
                 {name: "end", type: Zcl.DataType.UINT16},
                 {name: "limit", type: Zcl.DataType.UINT16},
                 {name: "source", type: Zcl.DataType.IEEE_ADDR},
-                optional("darkMode"), entity,
+                optional("darkMode"), entity, optional("clockEnabled"),
             ],
         },
         outside: {
@@ -92,6 +92,8 @@ const definitions = [
             .withDescription("Local start inclusive, HH:MM (default 06:00). Equal times enable all-day operation."),
         new Text("active_hours_end", access.SET)
             .withDescription("Local end exclusive, HH:MM (default 22:00). May be earlier than start."),
+        new Binary("clock_enabled", access.SET, true, false)
+            .withDescription("Show HH:MM and refresh each minute during active hours (default false)."),
         new Binary("dark_mode", access.SET, true, false)
             .withDescription("White text on a black background (default false)."),
         new Numeric("partial_refreshes_before_full", access.SET)

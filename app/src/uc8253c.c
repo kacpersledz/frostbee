@@ -117,25 +117,47 @@ static int update(panel_source render, const void *context, const void *previous
 		}
 	}
 	if (previous) {
-		/* The display is rotated. Gate coordinates are columns and the
-		 * source range covers all 240 pixels, aligned to whole bytes. */
-		unsigned first = PANEL_WIDTH, end = 0;
+		/* The rotated panel addresses gates by column and sources in
+		 * eight-pixel banks. Find the smallest changed rectangle. */
+		unsigned first = PANEL_WIDTH, end = 0, low = COLUMN_BYTES, high = 0;
 		uint8_t old[sizeof(strip)];
 		for (unsigned x = 0; x < PANEL_WIDTH; x += 16) {
 			render(previous, x, 16, old);
 			render(context, x, 16, strip);
-			if (memcmp(old, strip, sizeof(strip))) {
-				if (first == PANEL_WIDTH)
-					first = x;
-				end = x + 16;
+			for (unsigned i = 0; i < sizeof(strip); i++) {
+				if (old[i] == strip[i])
+					continue;
+				unsigned col = x + i / COLUMN_BYTES;
+				unsigned bank = i % COLUMN_BYTES;
+				if (first > col)
+					first = col;
+				end = col + 1;
+				if (low > bank)
+					low = bank;
+				if (high <= bank)
+					high = bank + 1;
 			}
 		}
-		/* Mandatory refreshes also run when the two frames match. */
+		/* Forced draws can match, and each end must exceed its start. */
 		if (!end) {
-			first = 0;
+			first = low = 0;
 			end = PANEL_WIDTH;
+			high = COLUMN_BYTES;
 		}
-		uint8_t window[] = {0, 239, first >> 8, first, (end - 1) >> 8, end - 1, 1};
+		if (end - first == 1) {
+			if (end < PANEL_WIDTH)
+				end++;
+			else
+				first--;
+		}
+		if (high - low == 1) {
+			if (high < COLUMN_BYTES)
+				high++;
+			else
+				low--;
+		}
+		uint8_t window[] = {low * 8, high * 8 - 1, first >> 8, first,
+				    (end - 1) >> 8, end - 1, 1};
 		uint8_t tsfix = 2, temperature = 0x6e;
 		cdi = 0xd7;
 		TRY(command(0xe0));
@@ -149,8 +171,12 @@ static int update(panel_source render, const void *context, const void *previous
 		TRY(send_bytes(true, window, sizeof(window)));
 		TRY(command(0x13));
 		for (unsigned x = first; x < end; x += 16) {
-			render(context, x, 16, strip);
-			TRY(send_bytes(true, strip, sizeof(strip)));
+			unsigned count = end - x < 16 ? end - x : 16;
+			unsigned banks = high - low;
+			render(context, x, count, strip);
+			for (unsigned col = 0; col < count; col++)
+				memmove(strip + col * banks, strip + col * COLUMN_BYTES + low, banks);
+			TRY(send_bytes(true, strip, count * banks));
 		}
 	}
 	TRY(operate(0x04));

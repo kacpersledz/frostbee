@@ -34,18 +34,27 @@ static char *integer_text(char *dst, uint16_t value)
 	return dst;
 }
 
+static void format_header(struct screen *s, struct weather w)
+{
+	memset(s->clock, 0, sizeof(s->clock));
+	memset(s->date, 0, sizeof(s->date));
+	if (w.clock_enabled) {
+		if (w.date.day && w.minute < 1440)
+			snprintf(s->clock, sizeof(s->clock), "%02u:%02u", w.minute / 60 % 24, w.minute % 60);
+		else
+			strcpy(s->clock, "--:--");
+	}
+	date_format(s->date, sizeof(s->date), w.date);
+}
+
 static void format_screen(struct screen *s, struct weather w)
 {
 	*s = (struct screen){.inverted = w.inverted, .charge_width = BATTERY_UNAVAILABLE};
 	s->forecast = w.forecast;
 	s->ota = w.ota;
-	if (w.date.day && w.minute < 1440)
-		snprintf(s->clock, sizeof(s->clock), "%02u:%02u", w.minute / 60 % 24, w.minute % 60);
-	else
-		strcpy(s->clock, "--:--");
+	format_header(s, w);
 	s->charts = w.charts;
 	s->outside_stale = w.outside_stale;
-	date_format(s->date, sizeof(s->date), w.date);
 	strcpy(s->outside_temp, "--");
 	strcpy(s->outside_rh, "--");
 	if (w.outside.available & OUTSIDE_TEMPERATURE) {
@@ -416,8 +425,17 @@ static void header(struct strip *f, const struct screen *s)
 		for (int i = 0; i < 6; i++)
 			bar(f, 8, 4 + i, i + 1, 1);
 		text(f, 30, 4, "OTA", 2);
-	} else {
+	} else if (s->clock[0]) {
 		text(f, 8, 4, s->clock, 2);
+	} else {
+		/* The original date-only header uses the full space left of the battery. */
+		if (s->date[0]) {
+			int scale = text(NULL, 0, 0, s->date, 2) > 344 ? 1 : 2;
+			text(f, 8, scale == 2 ? 4 : 8, s->date, scale);
+		} else {
+			sprite(f, 8, 4, date_missing);
+		}
+		return;
 	}
 	/* Reserve the same space for the clock and OTA indicator. */
 	const int left = 88, right = 370;
@@ -488,10 +506,12 @@ static int display_update(struct display_state *state, struct weather values)
 {
 	struct screen next;
 
-	if (state->valid && (values.ota || state->visible.ota)) {
+	if (state->valid && (values.ota || values.header_only)) {
 		/* Preserve the actual last frame, including a deferred theme. */
 		next = state->visible;
 		next.ota = values.ota;
+		if (!next.ota)
+			format_header(&next, values);
 	} else {
 		format_screen(&next, values);
 	}

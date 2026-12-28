@@ -13,7 +13,7 @@ for (const definitions of [commonJS, modules]) {
         assert.equal(d.ota, true);
         const expected = ['temperature', 'humidity', 'battery', 'voltage'];
         assert.deepEqual((definition.options ?? []).map(o => o.name), weather ?
-            ['active_hours_start', 'active_hours_end', 'dark_mode', 'partial_refreshes_before_full',
+            ['active_hours_start', 'active_hours_end', 'clock_enabled', 'dark_mode', 'partial_refreshes_before_full',
                 'weather_entity', 'external_sensor'] : []);
         if (weather) expected.push('pressure');
         assert.deepEqual(d.exposes.map(e => e.name).sort(), expected.sort());
@@ -109,6 +109,15 @@ const settings = await request(4, 1, 1);
 assert.equal(settings.entity, row.entity);
 assert.equal(settings.darkMode, 2);
 assert.equal(reply.length, 29);
+const defaults = await request(4, 1, 1, 1);
+assert.equal(defaults.clockEnabled, 0);
+assert.equal(defaults.entity, row.entity);
+assert.equal(reply.length, 30);
+device.options.clock_enabled = true;
+assert.equal((await request(4, 1, 1, 1)).clockEnabled, 1);
+assert.equal((await request(4, 1, 1)).clockEnabled, undefined);
+device.options.clock_enabled = false;
+assert.equal((await request(4, 1, 1, 1)).clockEnabled, 0);
 device.options.dark_mode = true;
 assert.equal((await request(4, 1, 1)).darkMode, 1);
 assert.equal(reply.length, 29);

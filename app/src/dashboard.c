@@ -14,10 +14,11 @@ enum request { CLOCK, OUTSIDE, FORECAST, REQUEST_COUNT };
 static struct {
 	struct weather *local;
 	date_reference_t clock;
-	int64_t period;
+	int64_t period, sample_due;
 	uint32_t forecast_due;
 	uint8_t pending, sequence[REQUEST_COUNT], alarm_id;
-	bool ota, source_known;
+	uint8_t minute_id;
+	bool minute_armed, ota, source_known;
 	bool retry, manual, sync, active, morning, fresh, startup, was_active;
 } cycle = {.period = -1, .sync = true};
 
@@ -31,22 +32,87 @@ static uint32_t utc(void)
 	return cycle.clock.valid ? uptime() + cycle.clock.offset : 0;
 }
 
+static void update_header(struct weather *w)
+{
+	time_t tick = uptime();
+	w->clock_enabled = saved->clock_enabled;
+	w->date = date_at(&cycle.clock, tick);
+	w->minute = w->date.day ? local_seconds(&cycle.clock, tick) / 60 % 1440 : 0;
+	w->ota = cycle.ota;
+}
+
 static void submit(bool force)
 {
 	struct weather *w = cycle.local;
 	uint32_t now = utc();
-	time_t tick = uptime();
-	w->date = date_at(&cycle.clock, tick);
-	w->minute = w->date.day ? local_seconds(&cycle.clock, tick) / 60 % 1440 : 0;
-	w->ota = cycle.ota;
+	update_header(w);
 	w->outside = saved->outside.value;
 	w->outside_stale = saved->outside.stale;
 	w->forecast = forecast_valid(&saved->forecast, now) ? saved->forecast.row : (forecast_t){0};
 	w->limit = saved->settings.limit;
 	w->inverted = saved->settings.dark;
 	w->force = force;
+	w->header_only = false;
 	chart_prepare(&w->charts, &saved->history);
 	display_submit(*w);
+}
+
+static bool daytime(void)
+{
+	return !cycle.clock.valid ||
+	       active_hours(saved->settings, local_seconds(&cycle.clock, uptime()) / 60 % 1440);
+}
+
+static void minute_tick(zb_uint8_t token);
+
+void dashboard_sample_due(unsigned delay_ms)
+{
+	cycle.sample_due = k_uptime_get() + delay_ms;
+}
+
+static void schedule_minute(void)
+{
+	if (!saved->clock_enabled || !cycle.clock.valid || cycle.ota || cycle.pending)
+		return;
+
+	int64_t now = k_uptime_get();
+	time_t local = local_seconds(&cycle.clock, now / 1000);
+	int delay = 60 - local % 60;
+	if (!active_hours(saved->settings, local / 60 % 1440)) {
+		/* One wake at the next opening, even if it falls between sensor cycles. */
+		delay = (saved->settings.start * 60 + 86400 - local % 86400) % 86400;
+	}
+	/* Re-evaluate the local boundary if DST changes before the timer fires. */
+	uint32_t current = now / 1000 + cycle.clock.offset;
+	uint32_t transition = current < cycle.clock.start ? cycle.clock.start : cycle.clock.end + 1;
+	if (cycle.clock.shift && transition > current && transition - current < (uint32_t)delay)
+		delay = transition - current;
+
+	unsigned ms = delay * 1000 - now % 1000;
+	/* A coincident regular cycle owns the draw, including its new readings. */
+	if (cycle.sample_due >= now + ms && cycle.sample_due <= now + ms + 1000)
+		return;
+	cycle.minute_id = (cycle.minute_id + 1) % 254;
+	cycle.minute_armed = ZB_SCHEDULE_APP_ALARM(minute_tick, cycle.minute_id,
+						  ZB_MILLISECONDS_TO_BEACON_INTERVAL(ms)) == RET_OK;
+}
+
+static void submit_header(void)
+{
+	update_header(cycle.local);
+	cycle.local->force = false;
+	cycle.local->header_only = true;
+	display_submit(*cycle.local);
+}
+
+static void minute_tick(zb_uint8_t token)
+{
+	if (!cycle.minute_armed || cycle.minute_id != token)
+		return;
+	cycle.minute_armed = false;
+	if (daytime())
+		submit_header();
+	schedule_minute();
 }
 
 void dashboard_startup(struct weather *local)
@@ -72,6 +138,10 @@ static void finish(void)
 
 	if (cycle.pending & BIT(OUTSIDE))
 		saved->outside.stale = saved->outside.value.available != 0;
+	/* A missed startup exchange gets another chance on the next regular cycle.
+	 * An explicit empty reply still follows the normal hourly schedule. */
+	if (cycle.startup && (cycle.pending & BIT(FORECAST)) && !forecast_valid(&saved->forecast, now))
+		cycle.forecast_due = 0;
 	if (now)
 		history_record(&saved->history, now, w->environment == ENV_VALID ? &local : NULL,
 			       cycle.fresh ? saved->outside.value : (outside_t){0});
@@ -79,10 +149,11 @@ static void finish(void)
 		saved->outside.received = 0;
 	expire_data(saved, now);
 	seal(saved);
-	if (cycle.active || cycle.manual)
+	if (daytime() || cycle.manual)
 		submit(slot || cycle.morning || cycle.manual);
 	cycle.startup = false;
 	cycle.pending = 0;
+	schedule_minute();
 }
 
 /* Send completion owns only its buffer. A late confirmation can arrive
@@ -119,6 +190,8 @@ static void send_request(enum request id)
 		if (id == OUTSIDE)
 			*p++ = 1; /* theme */
 		*p++ = 1; /* source identity and absolute expiry */
+		if (id == OUTSIDE)
+			*p++ = 1; /* optional clock */
 	}
 	if (zb_zcl_finish_and_send_packet(buf, p, &dest, ZB_APS_ADDR_MODE_16_ENDP_PRESENT,
 					  1, 1, ZB_AF_HA_PROFILE_ID, cluster, sent) != RET_OK)
@@ -171,12 +244,6 @@ static void request(uint8_t mask)
 		advance();
 }
 
-static bool daytime(void)
-{
-	return !cycle.clock.valid ||
-	       active_hours(saved->settings, local_seconds(&cycle.clock, uptime()) / 60 % 1440);
-}
-
 static void sources(void)
 {
 	uint32_t now = utc();
@@ -224,6 +291,7 @@ void dashboard_local(struct weather *values)
 	seal(saved);
 	if (!cycle.ota && daytime())
 		submit(false);
+	schedule_minute();
 }
 
 void dashboard_ota(bool enabled)
@@ -232,14 +300,17 @@ void dashboard_ota(bool enabled)
 		return;
 	dashboard_cancel();
 	cycle.ota = enabled;
-	cycle.local->ota = enabled;
-	cycle.local->force = false;
 	/* Keep the last displayed snapshot, even during quiet hours. */
-	display_submit(*cycle.local);
+	submit_header();
+	schedule_minute();
 }
 
 void dashboard_cancel(void)
 {
+	if (cycle.minute_armed) {
+		cycle.minute_armed = false;
+		ZB_SCHEDULE_APP_ALARM_CANCEL(minute_tick, cycle.minute_id);
+	}
 	if (cycle.pending) {
 		ZB_SCHEDULE_APP_ALARM_CANCEL(timeout, cycle.alarm_id);
 		if (cycle.pending & BIT(FORECAST))

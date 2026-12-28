@@ -144,6 +144,9 @@ export default class FrostbeeDisplay {
                     : encode(this.readings(device));
                 if (dashboard) {
                     Object.assign(payload, settings(device.options));
+                    if (extended && data?.clockSupport === 1) {
+                        payload.clockEnabled = Number(device.options.clock_enabled === true);
+                    }
                     if (data?.themeSupport === 1 && typeof device.options.dark_mode === "boolean") {
                         payload.darkMode = Number(device.options.dark_mode);
                     } else if (extended) {

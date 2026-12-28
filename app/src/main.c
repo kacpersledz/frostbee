@@ -945,6 +945,19 @@ static void button_report_start_next(void)
 	}
 }
 
+static void sensor_periodic(zb_bufid_t bufid);
+
+static zb_ret_t schedule_sensor(void)
+{
+	zb_ret_t ret = ZB_SCHEDULE_APP_ALARM(sensor_periodic, 0,
+		(zb_time_t)SENSOR_READ_INTERVAL_S * ZB_MILLISECONDS_TO_BEACON_INTERVAL(1000));
+#ifdef FROSTBEE_DISPLAY
+	if (ret == RET_OK)
+		dashboard_sample_due(SENSOR_READ_INTERVAL_S * 1000);
+#endif
+	return ret;
+}
+
 static void sensor_periodic(zb_bufid_t bufid)
 {
 	ARG_UNUSED(bufid);
@@ -952,15 +965,14 @@ static void sensor_periodic(zb_bufid_t bufid)
 #ifdef FROSTBEE_DISPLAY
 		/* Keep sampling locally during a coordinator outage. */
 		(void)sensor_report();
+		schedule_sensor();
 		dashboard_local(&latest);
-		ZB_SCHEDULE_APP_ALARM(sensor_periodic, 0,
-				      (zb_time_t)SENSOR_READ_INTERVAL_S *
-				      ZB_MILLISECONDS_TO_BEACON_INTERVAL(1000));
 #endif
 		return;
 	}
 #ifdef FROSTBEE_DISPLAY
 	(void)sensor_report();
+	schedule_sensor();
 	if (ota_in_progress)
 		dashboard_local(&latest);
 	else
@@ -969,10 +981,8 @@ static void sensor_periodic(zb_bufid_t bufid)
 	if (!ota_in_progress) {
 		(void)sensor_report();
 	}
+	schedule_sensor();
 #endif
-	ZB_SCHEDULE_APP_ALARM(sensor_periodic, 0,
-			      (zb_time_t)SENSOR_READ_INTERVAL_S *
-			      ZB_MILLISECONDS_TO_BEACON_INTERVAL(1000));
 }
 
 static void battery_periodic(zb_bufid_t bufid)
@@ -1289,8 +1299,7 @@ static void schedule_periodic_alarms(void)
 
 	(void)ZB_SCHEDULE_APP_ALARM_CANCEL(sensor_periodic, 0);
 	(void)ZB_SCHEDULE_APP_ALARM_CANCEL(battery_periodic, 0);
-	sensor_ret = ZB_SCHEDULE_APP_ALARM(sensor_periodic, 0,
-		(zb_time_t)SENSOR_READ_INTERVAL_S * ZB_MILLISECONDS_TO_BEACON_INTERVAL(1000));
+	sensor_ret = schedule_sensor();
 	battery_ret = ZB_SCHEDULE_APP_ALARM(battery_periodic, 0,
 		(zb_time_t)BATTERY_READ_INTERVAL_S * ZB_MILLISECONDS_TO_BEACON_INTERVAL(1000));
 	if (sensor_ret == RET_OK && battery_ret == RET_OK) {
@@ -1462,8 +1471,7 @@ static void recovery_enter(const char *reason, enum recovery_initial_trigger ini
 #ifdef FROSTBEE_DISPLAY
 	/* sensor_periodic continues locally and reschedules itself while the
 	 * network is unavailable; rejoin replaces it via schedule_periodic_alarms. */
-	(void)ZB_SCHEDULE_APP_ALARM(sensor_periodic, 0,
-		(zb_time_t)SENSOR_READ_INTERVAL_S * ZB_MILLISECONDS_TO_BEACON_INTERVAL(1000));
+	(void)schedule_sensor();
 #endif
 
 #if IS_ENABLED(CONFIG_ZIGBEE_FOTA)

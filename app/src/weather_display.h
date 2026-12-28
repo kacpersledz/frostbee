@@ -17,7 +17,7 @@ struct weather {
 	uint8_t battery;     /* half % */
 	uint8_t environment; /* enum environment_state, shared by all three channels */
 	bool inverted;
-	bool force, outside_stale, ota;
+	bool force, outside_stale, ota, clock_enabled, header_only;
 	uint16_t minute;
 	uint16_t limit;
 	int16_t pressure_tenths;
@@ -30,6 +30,7 @@ struct weather {
 void display_submit(struct weather values);
 void display_run(void);
 void dashboard_startup(struct weather *local);
+void dashboard_sample_due(unsigned delay_ms);
 void dashboard_cycle(struct weather *local, bool manual);
 void dashboard_local(struct weather *local);
 void dashboard_cancel(void);

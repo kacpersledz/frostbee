@@ -84,7 +84,7 @@ The 3.45 V full-charge threshold reflects the resting voltage of a charged cell.
 Sampling and Zigbee reporting are separate. The coordinator configures
 bindings, change thresholds and reporting intervals. The Zigbee2MQTT
 converter requests a 600–3600 s reporting window for TH and 600 s for WD.
-WD draws a Polish date and local time, indoor and outdoor measurements,
+WD draws a Polish date, optional local clock, indoor and outdoor measurements,
 five history plots and an hourly forecast. See the [WD dashboard and setup](docs/FBE_WD_1.md#dashboard).
 
 The main thread sleeps after initialization. The device normally polls its
@@ -260,6 +260,7 @@ For Zigbee2MQTT 2.13.0, enable `advanced.enable_external_js: true` in `configura
 
 For WD, also install [frostbee-display-extension.mjs](zigbee2mqtt/frostbee-display-extension.mjs)
 in `external_extensions/`. Update both files together and restart Zigbee2MQTT.
+Enable `clock_enabled` on WD for minute refreshes during active hours. The default is off.
 The [forecast automation](docs/home-assistant-forecast.yaml) uses the existing
 Espressbee MQTT topic. Set the WD device's `weather_entity` to the same entity
 and run the automation once. [WD setup and troubleshooting](docs/FBE_WD_1.md#zigbee2mqtt-and-forecast)

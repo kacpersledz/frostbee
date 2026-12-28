@@ -65,15 +65,16 @@ rounded to 24 pixels. Any positive charge fills at least one pixel. An empty
 outline means 0% and a question mark means no valid estimate yet. A failed
 battery read retains the last valid estimate independently of the BME280.
 
-The header shows local **HH:MM**, the full Polish date and the battery.
-The time stays fixed on the left. Long dates use the smaller bitmap font.
-Time comes from Zigbee Time, including timezone and daylight-saving
-transitions. The display checks it on startup, the first active cycle of
-each day and a short press. A failed read keeps the previous reference
-and retries on the next cycle. The clock advances on existing dashboard
-updates, normally every ten minutes. Battery measurements run every 24
-hours, at startup and on a short press.
+The default header shows the full Polish date on the left and battery on
+the right. Enable `clock_enabled` to show **HH:MM** on the left and center
+the date between the clock and battery. Long dates use the smaller bitmap
+font. Zigbee Time supplies the local time, timezone and daylight-saving
+transitions at startup, at the first active cycle of each day and on a
+short press. A failed read keeps the previous reference and retries on
+the next cycle. Battery measurements run every 24 hours, at startup and
+on a short press.
 
+[Clock enabled](dashboard/clock.png) · [Clock in dark mode](dashboard/clock-dark.png) ·
 [Long Polish date](dashboard/long-date.png) · [OTA](dashboard/ota.png) ·
 [Dark OTA](dashboard/ota-dark.png) · [Missing forecast](dashboard/no-forecast.png) ·
 [Stale outdoor sensor](dashboard/stale-outside.png)
@@ -135,16 +136,32 @@ age of the last usable reply.
 | `external_sensor` | Empty | IEEE address such as `0x00124b0012345678`. Clear to disable. |
 | `active_hours_start` | 06:00 | Inclusive local start. |
 | `active_hours_end` | 22:00 | Exclusive local end. Earlier end times span midnight. Equal times enable all-day operation. |
+| `clock_enabled` | `false` | Set true for a clock and minute draws during active hours. Set false to restore the date-only header and cancel the clock timer. |
 | `dark_mode` | Light | Set true for white on black or false for light. An omitted or invalid value preserves the last valid theme. |
 | `partial_refreshes_before_full` | 10 | Full refresh after this many successful partial draws. Zero disables the periodic full refresh. |
+
+The clock setting arrives with the existing dashboard exchange, normally
+within ten minutes during active hours. A short press can apply it sooner.
+With the clock off, the normal ten-minute schedule runs without clock
+wakeups. With it on, the display uses synchronized local time to draw
+at minute boundaries. A coincident regular cycle handles both updates.
+Minute-only draws update the header without sampling, changing history,
+reporting or requesting data. All partial draws count toward the full
+refresh limit. With the default limit, ten successful partial draws are
+followed by a full refresh on the next change.
 
 Quiet hours suppress regular draws. The device still takes local readings
 and requests outdoor values for new history slots. Theme changes apply on
 the next eligible draw. Startup, a manual refresh and OTA indicator changes
-can draw during quiet hours. Accepted OTA transfers replace the clock with
-a circular arrow and OTA label in the current theme. The panel holds the
-rest of the frame during transfer. Cancellation or failure restores the
-clock. Reboot starts with a full refresh.
+can draw during quiet hours. An enabled clock resumes at the next active
+start. A manual draw during quiet hours leaves minute refreshes paused.
+The timer requires a valid Time reference.
+
+OTA suspends clock scheduling and shows a circular arrow and OTA label
+in the current theme with either header layout. The panel holds the rest
+of the frame during transfer. Cancellation or failure restores the selected
+layout and resumes scheduling when eligible. Reboot starts with a full
+refresh and waits for Time synchronization before scheduling minutes.
 
 ### Forecast troubleshooting
 
@@ -167,18 +184,24 @@ manufacturer code, payload length and Time response for comparison.
 
 Endpoint 1 uses cluster `0xfc71`, manufacturer `0xfff1`, commands 4/5
 for dashboard and 2/3 for forecast. Responses echo the request sequence.
-The extended request advertises source tracking with a trailing byte of
-1. The dashboard reply adds a four-byte entity ID after the theme byte
-(2 preserves the current theme). Forecast replies add that ID and an
+The dashboard request carries three capability bytes for theme, source
+tracking and clock support, each set to 1. The reply adds a four-byte
+entity ID after the theme byte (2 preserves the current theme) and a
+clock byte at offset 24 (0 off, 1 on). The firmware preserves the last
+clock setting for legacy replies and unknown values. Forecast requests
+retain their source tracking byte. Forecast replies add the entity ID and an
 absolute Zigbee UTC expiry to the legacy 37-byte payload. All integers
-are little-endian. The firmware also accepts the legacy 19/20-byte
-dashboard and 37-byte forecast formats. Each unanswered request can
+are little-endian. The firmware also accepts the legacy 19, 20, 23 and
+24-byte dashboard and 37-byte forecast formats. Each unanswered request can
 retry once after two seconds, with a six-second exchange deadline.
 
 The row expires at the earlier of the first target hour and two hours
 after publication. A timeout preserves an unexpired row. A valid empty
 reply or a changed source clears it. Regular requests follow the local
 hour on existing sampling cycles. A button refresh leaves that phase intact.
+The first screen can precede Time synchronization and the first forecast
+reply. A missed startup exchange with no usable row retries on the next
+regular cycle. A valid empty reply keeps the normal hourly schedule.
 
 ### Retained RAM
 
@@ -186,7 +209,8 @@ Both WD images reserve `0x2003f800–0x2003ffff` for the dashboard. The
 build checks both linker maps and ELF RAM bounds. The history, settings,
 outdoor data and forecast have independent checksums at fixed offsets.
 The new source metadata follows the original records and is bound to the
-forecast checksum. A software reset can restore valid records. Cold boot
+forecast checksum. The clock setting has its own checksum tied to the
+settings record. Compatible software resets and OTA preserve it. Cold boot
 starts empty. The forecast requires a fresh Time response before display
 so a restart cannot extend its deadline.
 
@@ -202,7 +226,9 @@ Run from the repository root with a C11 compiler. The optional directory
 argument writes binary PBMs from the actual panel source. ImageMagick
 converts these to the PNGs above. The host compares 16-column strips with
 13-column strips rendered in reverse order. This checks that the renderer
-can produce arbitrary columns. The controller uses partial updates between full refreshes. These previews cannot verify physical refresh, contrast or sleep.
+can produce arbitrary columns. The controller uses partial updates between full refreshes. The driver
+restores both planes after sleep and sends the changed rectangle in
+eight-pixel source banks, with at least two banks and two gate lines. These previews cannot verify physical refresh, contrast or sleep.
 
 ```sh
 out=$(mktemp -d)
@@ -332,7 +358,8 @@ D/C low. No display interrupt is needed between updates.
 2. Boot without a coordinator. Check the first full refresh, landscape
    orientation, black text on white, negative temperatures and units.
    Compare against the reported values. Pair and repeat after a short press and
-   the 600-second cycle. Verify the clock and new history slots.
+   the 600-second cycle. Verify new history slots, then enable the clock
+   and check minute boundaries, quiet hours and clock removal.
    Change a reading past the displayed precision and verify one refresh.
    Check Zigbee reports during refresh. With an ADC read failure injected,
    verify the placeholder at boot and retention after a successful read.
@@ -351,9 +378,10 @@ D/C low. No display interrupt is needed between updates.
    behavior on TH separately.
 
 The operator confirmed boot, pairing, local measurements, date synchronization,
-outdoor readings and dashboard rendering on snapshot `00d58530`. Forecast
-delivery failed on that snapshot. Retest the updated files and firmware with
-a retained forecast. Verify active and quiet hours, theme deferral, source
+outdoor readings and dashboard rendering on snapshot `00d58530`. The
+forecast appeared at the next regular ten-minute refresh. Check startup
+timing with a retained forecast and verify the optional clock on hardware.
+Verify active and quiet hours, theme deferral, source
 changes, stale readings, gaps during a coordinator outage, and retained data
 after software reset. Check partial refresh contrast, display sleep current,
 average device power, OTA start and cancellation, and rollback on hardware.

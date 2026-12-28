@@ -11,6 +11,7 @@ static uint8_t packet[64], sequence, payload[45];
 static unsigned length, freed;
 static bool fail_send, no_buffer;
 static int64_t seconds;
+static unsigned millis, minute_delay, minute_token;
 
 typedef uint8_t zb_uint8_t, zb_bufid_t;
 typedef struct { uint16_t addr_short; } zb_addr_u;
@@ -32,7 +33,7 @@ static zb_zcl_parsed_hdr_t header;
 #define RESET_POR 2
 #define hwinfo_get_reset_cause(p) (*(p) = RESET_SOFTWARE)
 #define hwinfo_clear_reset_cause() ((void)0)
-#define k_uptime_get() (seconds * 1000)
+#define k_uptime_get() (seconds * 1000 + millis)
 #define ZB_JOINED() true
 #define ZB_BUF_INVALID 0
 #define zb_buf_get_out() (no_buffer ? ZB_BUF_INVALID : 1)
@@ -45,8 +46,9 @@ static zb_zcl_parsed_hdr_t header;
 #define ZB_ZCL_FRAME_DIRECTION_TO_CLI 1
 #define ZB_AF_SET_ENDPOINT_HANDLER(ep, fn) ((void)(fn))
 #define ZB_MILLISECONDS_TO_BEACON_INTERVAL(ms) (ms)
-#define ZB_SCHEDULE_APP_ALARM(fn, arg, ms) ((void)(arg), alarm = (ms), 0)
-#define ZB_SCHEDULE_APP_ALARM_CANCEL(fn, arg) (alarm = 0)
+#define ZB_SCHEDULE_APP_ALARM(fn, arg, ms) \
+	((fn) != minute_tick ? ((void)(arg), alarm = (ms), 0) : (minute_token = (arg), minute_delay = (ms), 0))
+#define ZB_SCHEDULE_APP_ALARM_CANCEL(fn, arg) ((fn) != minute_tick ? (alarm = 0) : (minute_delay = 0))
 #define ZB_TRUE 1
 #define ZB_FALSE 0
 #define RET_OK 0
@@ -62,7 +64,7 @@ static int send(size_t len, unsigned cluster)
 		requests[0]++;
 	} else {
 		assert(cluster == 0xfc71 && packet[0] == 0x15 && packet[1] == 0xf1 && packet[2] == 0xff);
-		assert((packet[4] == 2 && len == 6 && packet[5] == 1) || (packet[4] == 4 && len == 7 && packet[5] == 1 && packet[6] == 1));
+		assert((packet[4] == 2 && len == 6 && packet[5] == 1) || (packet[4] == 4 && len == 8 && packet[5] == 1 && packet[6] == 1 && packet[7] == 1));
 		requests[packet[4]]++;
 	}
 	return fail_send ? -1 : 0;
@@ -112,7 +114,7 @@ static void outside_reply(unsigned source)
 	reply(OUTSIDE, sizeof(data));
 }
 
-/* size selects the wire format: 19 legacy, 20 dark, 23 entity, 24 dark+entity.
+/* 25 bytes adds clock visibility to the 24-byte dark+entity format.
  * A zero flags byte makes the configured sensor report no usable values. */
 static void dashboard_reply(size_t size, uint8_t flags, uint64_t source, int dark, uint32_t entity)
 {
@@ -131,12 +133,14 @@ static void dashboard_reply(size_t size, uint8_t flags, uint64_t source, int dar
 	if (size >= 20)
 		payload[19] = dark;
 	if (size >= 23) {
-		size_t off = size == 24 ? 20 : 19;
+		size_t off = size >= 24 ? 20 : 19;
 		payload[off] = entity;
 		payload[off + 1] = entity >> 8;
 		payload[off + 2] = entity >> 16;
 		payload[off + 3] = entity >> 24;
 	}
+	if (size == 25)
+		payload[24] = 1;
 	reply(OUTSIDE, size);
 }
 
@@ -401,6 +405,153 @@ static void test_entity_and_stale(void)
 	assert(draws == before + 2);
 }
 
+static void fire_minute(void)
+{
+	assert(minute_delay && cycle.minute_armed);
+	millis += minute_delay;
+	seconds += millis / 1000;
+	millis %= 1000;
+	minute_delay = 0;
+	minute_tick(minute_token);
+}
+
+static void test_clock(void)
+{
+	struct weather local = {.environment = ENV_VALID, .temperature = 2000};
+	memset(&cycle, 0, sizeof(cycle));
+	cycle.sync = true;
+	restore(saved, false);
+	seconds = 0;
+	millis = 250;
+	dashboard_startup(&local);
+	assert(!visible.clock_enabled && !minute_delay);
+	dashboard_cycle(&local, false);
+	timeout(cycle.alarm_id);
+	timeout(cycle.alarm_id);
+	dashboard_reply(25, 3, 5, 0, 9);
+	forecast_reply();
+	timeout(cycle.alarm_id);
+	timeout(cycle.alarm_id);
+	assert(visible.clock_enabled && !cycle.clock.valid && !minute_delay);
+	restore(saved, true);
+	assert(saved->clock_enabled);
+	dashboard_cycle(&local, false);
+	clock_reply(86400 + 8 * 3600 + 35 * 60 + 17);
+	dashboard_reply(25, 3, 5, 0, 9);
+	forecast_reply();
+	assert(visible.minute == 515 && minute_delay == 42750);
+	struct retained before = *saved;
+	unsigned sent = requests[0] + requests[2] + requests[4];
+	unsigned count = draws;
+	fire_minute();
+	assert(visible.minute == 516 && visible.header_only && !visible.force);
+	assert(draws == count + 1 && minute_delay == 60000);
+	assert(!memcmp(&before, saved, sizeof(before)));
+	assert(requests[0] + requests[2] + requests[4] == sent);
+	uint8_t old_token = minute_token;
+	dashboard_ota(true);
+	assert(visible.ota && !minute_delay);
+	seconds += 90;
+	minute_tick(old_token);
+	assert(draws == count + 2);
+	dashboard_ota(false);
+	assert(!visible.ota && visible.minute == 517 && minute_delay == 30000);
+	minute_tick(old_token);
+	assert(draws == count + 3);
+	dashboard_cycle(&local, false);
+	assert(!minute_delay);
+	dashboard_reply(24, 3, 5, 0, 9);
+	assert(visible.clock_enabled && minute_delay == 30000);
+	dashboard_cycle(&local, false);
+	payload[24] = 2;
+	reply(OUTSIDE, 25);
+	assert(visible.clock_enabled && minute_delay == 30000);
+	dashboard_cycle(&local, false);
+	payload[24] = 0;
+	reply(OUTSIDE, 25);
+	assert(!visible.clock_enabled && !minute_delay);
+	restore(saved, true);
+	assert(!saved->clock_enabled);
+	dashboard_cycle(&local, false);
+	dashboard_sample_due(30000);
+	dashboard_reply(25, 3, 5, 0, 9);
+	assert(visible.clock_enabled && !minute_delay);
+	seconds += 30;
+	dashboard_cycle(&local, false);
+	dashboard_sample_due(600000);
+	dashboard_reply(24, 3, 5, 0, 9);
+	assert(visible.minute == 518 && minute_delay == 60000);
+	dashboard_cycle(&local, true);
+	clock_reply(86400 + 21 * 3600 + 59 * 60 + 30);
+	dashboard_reply(25, 3, 5, 0, 9);
+	forecast_reply();
+	assert(minute_delay == 30000);
+	count = draws;
+	fire_minute();
+	assert(draws == count && minute_delay == 8 * 3600000);
+	dashboard_ota(true);
+	assert(visible.ota && !minute_delay);
+	dashboard_ota(false);
+	assert(!visible.ota && minute_delay == 8 * 3600000);
+	dashboard_cycle(&local, true);
+	clock_reply(86400 + 23 * 3600);
+	dashboard_reply(25, 3, 5, 0, 9);
+	forecast_reply();
+	assert(visible.minute == 23 * 60 && minute_delay == 7 * 3600000);
+	fire_minute();
+	assert(visible.minute == 360 && minute_delay == 60000);
+	dashboard_cancel();
+	cycle.clock.start = utc() + 60;
+	cycle.clock.end = utc() + 7200;
+	cycle.clock.shift = 3600;
+	schedule_minute();
+	fire_minute();
+	assert(visible.minute == 421 && minute_delay == 60000);
+	dashboard_cancel();
+	saved->clock_crc++;
+	restore(saved, true);
+	assert(!saved->clock_enabled && saved->settings.source == 5);
+}
+
+static void test_startup_forecast(void)
+{
+	struct weather local = {.environment = ENV_VALID};
+	memset(&cycle, 0, sizeof(cycle));
+	cycle.sync = true;
+	restore(saved, false);
+	dashboard_startup(&local);
+	dashboard_cycle(&local, false);
+	clock_reply(86400 + 8 * 3600 + 5 * 60);
+	outside_reply(1);
+	timeout(cycle.alarm_id);
+	timeout(cycle.alarm_id);
+	assert(!visible.forecast.points[0].minute);
+	seconds += 600;
+	dashboard_cycle(&local, false);
+	assert(cycle.pending == (BIT(OUTSIDE) | BIT(FORECAST)));
+	outside_reply(1);
+	forecast_reply();
+	assert(visible.forecast.points[0].minute == 61);
+
+	/* An explicit empty reply is successful and keeps the hourly phase. */
+	memset(&cycle, 0, sizeof(cycle));
+	cycle.sync = true;
+	restore(saved, false);
+	dashboard_startup(&local);
+	dashboard_cycle(&local, false);
+	clock_reply(86400 + 8 * 3600 + 5 * 60);
+	outside_reply(1);
+	memset(payload, 0, sizeof(payload));
+	for (unsigned i = 2; i < 37; i += 7)
+		memcpy(payload + i, "\xff\xff\0\0\x80\xff\xff", 7);
+	reply(FORECAST, 37);
+	assert(!cycle.pending && !visible.forecast.points[0].minute);
+	seconds += 600;
+	dashboard_cycle(&local, false);
+	assert(cycle.pending == BIT(OUTSIDE));
+	outside_reply(1);
+}
+
 static void test_forecast_frame(const char *file)
 {
 	struct weather local = {.environment = ENV_VALID};
@@ -519,4 +670,6 @@ int main(int argc, char **argv)
 	test_entity_and_stale();
 	if (argc > 1)
 		test_forecast_frame(argv[1]);
+	test_clock();
+	test_startup_forecast();
 }

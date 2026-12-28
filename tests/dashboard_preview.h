@@ -147,29 +147,32 @@ static void test_populated(const char *dir)
 		history_record(&h, i * SLOT_SECONDS, &local, i == 17 ? (outside_t){0} : out);
 	}
 	chart_prepare(&w.charts, &h);
-	const char *names[] = {"normal", "dark", "long-date", "ota", "ota-dark", "no-forecast", "stale-outside"};
+	const forecast_t forecast = w.forecast;
+	const char *names[] = {"normal", "dark", "long-date", "ota", "ota-dark", "no-forecast",
+			       "stale-outside", "clock", "clock-dark"};
 	uint8_t frame[PANEL_WIDTH * COLUMN_BYTES], previous[sizeof(frame)];
 	for (unsigned i = 0; i < sizeof(names) / sizeof(*names); i++) {
-		w.inverted = i == 1 || i == 4;
+		w.inverted = i == 1 || i == 4 || i == 8;
+		w.clock_enabled = i >= 7;
 		w.ota = i == 3 || i == 4;
 		w.outside_stale = i == 6;
 		if (i >= 2)
 			w.date = (calendar_date_t){1, 28, 10};
-		if (i >= 5)
-			w.forecast = (forecast_t){0};
+		w.forecast = i == 5 || i == 6 ? (forecast_t){0} : forecast;
 		struct screen s;
 		format_screen(&s, w);
-		assert(!strcmp(s.clock, "08:35"));
+		assert(!strcmp(s.clock, w.clock_enabled ? "08:35" : ""));
 		if (i >= 2)
 			assert(!strcmp(s.date, "poniedziałek, 28 października"));
 		for (int x = 0; x < PANEL_WIDTH; x += 16)
 			render_strip(&s, x, 16, frame + x * COLUMN_BYTES);
-		if (i == 1 || i == 4)
+		if (i == 1 || i == 4 || i == 8)
 			for (unsigned j = 0; j < sizeof(frame); j++)
 				assert((frame[j] ^ previous[j]) == 255);
 		if (i == 3)
-			assert(!memcmp(frame + 88 * COLUMN_BYTES, previous + 88 * COLUMN_BYTES,
-				       sizeof(frame) - 88 * COLUMN_BYTES));
+			for (int x = 0; x < PANEL_WIDTH; x++)
+				assert(!memcmp(frame + x * COLUMN_BYTES, previous + x * COLUMN_BYTES,
+					       COLUMN_BYTES - 3));
 		if (i == 6)
 			expect_sprite(frame, 294, 86, hourglass, false);
 		if (i == 5)
