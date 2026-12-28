@@ -1,12 +1,7 @@
 const m = require('zigbee-herdsman-converters/lib/modernExtend');
 
-const definition = {
-    zigbeeModel: ['FBE_TH_1'],
-    model: 'FBE_TH_1',
-    vendor: 'Frostbee',
-    description: 'Temperature & humidity sensor (SHT40)',
-    ota: true,
-    extend: [
+function measurements() {
+    return [
         m.battery({
             voltage: true,
             percentageReporting: true,
@@ -20,7 +15,40 @@ const definition = {
         m.humidity({
             reporting: {min: 600, max: 3600, change: 50},
         }),
-    ],
-};
+    ];
+}
 
-module.exports = definition;
+const definitions = [
+    {
+        zigbeeModel: ['FBE_TH_1'],
+        model: 'FBE_TH_1',
+        vendor: 'Frostbee',
+        description: 'Temperature & humidity sensor (SHT40)',
+        ota: true,
+        extend: measurements(),
+    },
+    {
+        zigbeeModel: ['FBE_WD_1'],
+        model: 'FBE_WD_1',
+        vendor: 'Frostbee',
+        description: 'Weather Display 1 (BME280)',
+        ota: true,
+        extend: [
+            ...measurements(),
+            m.pressure({
+                unit: 'hPa',
+                scale: 1,
+                fzConvert: (_model, msg) => {
+                    const pressure = msg.data.measuredValue;
+                    // Ignore the ZCL unknown sentinel and out-of-range readings.
+                    if (Number.isInteger(pressure) && pressure >= 300 && pressure <= 1100) {
+                        return {pressure};
+                    }
+                },
+                reporting: {min: 600, max: 3600, change: 1},
+            }),
+        ],
+    },
+];
+
+module.exports = definitions;

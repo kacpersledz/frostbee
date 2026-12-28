@@ -1,34 +1,49 @@
-# frostbee
+# Frostbee
 
-Outdoor Zigbee temperature and humidity sensor based on the nRF52840 (nice!nano clone).
+Frostbee is a shared firmware platform for battery-powered Zigbee 3.0 devices
+based on the nRF52840. It runs on Zephyr and the nRF Connect SDK. Each device
+uses the ZBOSS stack as a sleepy end device, stores network credentials in
+flash and accepts signed Zigbee OTA updates through MCUboot.
 
-Built with Zephyr RTOS / nRF Connect SDK, using the Sensirion SHT40 sensor and ZBOSS Zigbee stack (Sleepy End Device). Supports Zigbee OTA firmware updates via MCUboot.
+## Supported hardware
 
-## Features
+Choose the model that matches the installed sensor. The model identifier
+appears in the Zigbee Basic cluster, the build command and release filenames.
 
-- 🌡️ **Temperature & Humidity** — Sensirion SHT40 sensor (±0.2°C, ±1.8% RH accuracy)
-- 🔋 **Battery monitoring** — LiFePO4 1SxP voltage and estimated charge via ADC
-- 🐝 **Zigbee 3.0** — Sleepy end device with persistent network storage
-- ⏱️ **Power optimized** — 10-minute sensor reads, 18-hour battery reads
-- 🔘 **Reset button** — Short press: immediate measurement and reporting, Long press (5s): factory reset
-- 🏠 **Home Assistant** — Works with ZHA and Zigbee2MQTT (external converter required)
-- 🔄 **Zigbee OTA** — Firmware updates over the air via MCUboot (no programmer needed after initial flash)
+| Feature | [FBE_TH_1](docs/FBE_TH_1.md) | [FBE_WD_1](docs/FBE_WD_1.md) |
+|---|---|---|
+| Device | Outdoor temperature and humidity sensor | Weather Display 1 |
+| Sensor / Zephyr driver | SHT40 / SHT4X | BME280 / BME280 |
+| Temperature and relative humidity | Yes | Yes |
+| Local atmospheric pressure | No | Yes, in hPa |
+| Battery voltage and estimated charge | LiFePO4 | LiFePO4 |
+| Display support | None | Planned, currently absent |
+| OTA image type | `0x0001` | `0x0002` |
+| Build profiles | DEV and PROD | DEV and PROD |
 
-## Hardware
+**Weather Display 1 currently has no display functionality.** Its measurements
+are available over Zigbee. Neither model supports Li-ion or Li-Po charge
+estimation.
 
-- **Board:** nRF52840 (nice!nano v2 clone from AliExpress)
-- **Sensor:** Sensirion SHT40-AD1B (I2C address 0x44)
-- **PCB:** Single-layer SHT40 carrier board — see [`pcb/sht40/`](pcb/sht40/) for the KiCad project
+For wiring, PCB details and bench checks, see the [TH guide](docs/FBE_TH_1.md)
+or [WD guide](docs/FBE_WD_1.md). For firmware, choose a [local build](#build)
+or [release artifact](#ci-and-release-artifacts), then follow the
+[initial flash instructions](#initial-flash-st-link) and
+[Home Assistant setup](#home-assistant-integration).
 
-### Pin Assignment
+## Shared hardware
 
-| Function | Pin | Description |
-|----------|-----|-------------|
-| **I2C SDA** | P0.24 | SHT40 sensor data |
-| **I2C SCL** | P1.00 | SHT40 sensor clock (100 kHz) |
-| **Battery ADC** | P0.29 (AIN5) | Battery voltage measurement |
-| **Application Button** | P0.31 | Factory reset / force read |
-| **Status LED** | P0.15 | Blue LED (active LOW) |
+The reference board is an nRF52840 nice!nano v2 clone from AliExpress.
+The [board overlay](app/boards/nrf52840dongle_nrf52840.overlay) defines
+the common 100 kHz I²C bus and the following connections.
+
+| Function | Pin | Connection |
+|---|---|---|
+| I²C SDA | P0.24 | Sensor data |
+| I²C SCL | P1.00 | Sensor clock |
+| Battery ADC | P0.29 (AIN5) | Voltage divider midpoint |
+| Application button | P0.31 | Force a reading or reset network state |
+| Status LED | P0.15 | Blue, active LOW |
 
 ### Battery Voltage Measurement
 
@@ -60,24 +75,46 @@ Both Zigbee battery attributes start at 0xFF (unknown) until a successful measur
 
 The 3.45 V full-charge threshold reflects the resting voltage of a charged cell. LiFePO4 voltage changes little across much of the discharge cycle. Load, temperature and rest time can shift the estimate considerably. The 2.80 V empty indication gives an early warning near the steep discharge knee. It does not disconnect the load or replace cell protection.
 
-### Measurement Intervals
+## Measurements and power management
 
-| Measurement | Interval |
-|-------------|----------|
-| Temperature/Humidity | 600s (10 min) |
-| Battery Voltage | 64800s (18h) |
+| Measurement | Sampling interval |
+|---|---|
+| All environmental channels on the selected model | 600 s (10 min) |
+| Battery voltage and estimated charge | 64,800 s (18 h) |
 
-### Measured current consumption
+Sampling and Zigbee reporting are separate. The coordinator configures
+bindings, change thresholds and reporting intervals. The Zigbee2MQTT
+converter requests a 600–3600 s reporting window for environmental data.
 
-On the test device, the prod firmware draws approximately **48.35 µA at idle** and **66.2 µA on average**, including regular Zigbee activity.
+The main thread sleeps after initialization. The device normally polls its
+parent every 3,000 ms and keeps network state in ZBOSS NVRAM. PROD powers
+down unused RAM and disables USB diagnostics. See the model guides for
+available current measurements and the [OTA transfer behavior](#ota-throughput-notes-for-sleepy-end-devices)
+for temporary polling and reporting changes.
 
 ### Application Button (P0.31)
 
-- **Short press (< 1s):** Forces fresh temperature, humidity, battery voltage and charge measurements and sends all four values immediately when connected and not updating
+- **Short press (< 1s):** Measures and immediately reports all environmental channels, battery voltage and estimated charge when connected and not updating.
 - **Long press (≥ 5s):** Factory reset — leaves network, erases NVRAM, reboots into pairing mode
 
 The board's hardware **RST/nRESET** button only resets the MCU. Use the P0.31
 application button for short-press reporting and long-press factory reset.
+
+### Coordinator outage recovery
+
+For a previously commissioned device, loss of the coordinator/parent starts bounded
+Zigbee recovery bursts without erasing ZBOSS NVRAM. Burst starts are retried after
+5, 10, and then 15 minutes; subsequent retries remain capped at 15 minutes. A short
+button press during an outage requests an immediate burst without increasing that
+backoff. Factory-new devices and factory-reset commissioning use the normal Zigbee
+flow and never enter outage recovery.
+
+Periodic sensor and battery alarms pause while the network is unavailable and resume
+after a confirmed rejoin. If an OTA transfer is active when the parent disappears,
+the transfer is aborted and sleepy behavior is restored; a later OTA can be started
+normally. Dev USB logs distinguish callback queueing, trigger dispatch, and the later
+Zigbee lifecycle result, and include the recovery epoch, attempt number, monotonic
+timestamp, and next backoff.
 
 ## Flash Layout
 
@@ -113,10 +150,29 @@ sed -i 's/PATCHLEVEL = 0/PATCHLEVEL = 1/' frostbee/app/VERSION
 frostbee/scripts/build prod build-next
 ```
 
+### Hardware selection
+
+The setup example above runs from the parent directory and builds the
+default `FBE_TH_1`. From the repository root, use
+`scripts/build <dev|prod> [output-directory] [model]`. Omitting the model
+preserves the original commands, including `scripts/build dev` and
+`scripts/build prod`. The third argument selects hardware independently
+of the profile.
+
+```sh
+scripts/build dev  app/build/matrix/TH-dev  FBE_TH_1
+scripts/build prod app/build/matrix/TH-prod FBE_TH_1
+scripts/build dev  app/build/matrix/WD-dev  FBE_WD_1
+scripts/build prod app/build/matrix/WD-prod FBE_WD_1
+```
+
 The wrapper uses pristine west sysbuild for `nrf52840dongle/nrf52840`.
 Use dedicated output directories. Both images include the same
 `app/boards/partitions.dtsi`. Swap-by-move reserves a move page and
 a trailer page, leaving **450,560 bytes** for the signed image.
+
+### DEV and PROD profiles
+
 The dev profile enables Zephyr's USB device next stack, CDC ACM console,
 DTR wait and diagnostic logs. The prod app omits USB, serial, logs,
 printk, banners and floating-point formatting. Both retain the FPU.
@@ -130,7 +186,7 @@ The wrapper verifies both linked images, signature,
 OTA body and HEX before packaging. See [qualification](QUALIFICATION.md)
 for test scope, measurements and unresolved risks.
 
-### Signing and CI
+### Signing
 
 Both profiles and release builds use the same ECDSA P-256 key for signing
 the application and embedding the verification key in MCUboot. Set
@@ -146,9 +202,24 @@ key for deployed devices. Compare the public key hashes in `size.txt`
 and increase the OTA version for each upgrade. Changing the trusted key
 requires installing the corresponding loader over SWD.
 
-Branch pushes run the fast tests and build, verify and report sizes for
-one dev image. Release tags run the tests and the same steps for one prod
-image, publish the release files and update the OTA index.
+## CI and release artifacts
+
+Branch pushes test and verify DEV builds for both models. Each model gets
+its own Actions archive with the complete HEX, signed BIN and size report.
+Version tags build both PROD images before publishing a single release.
+The release workflow verifies the manufacturer, image type and version
+in each OTA header before generating the two-entry index. Each entry uses
+a URL pinned to its release tag. The legacy `frostbee.zigbee` alias always
+points to `FBE_TH_1`. Use the model-specific filenames for new installations.
+
+| Purpose | Release file |
+|---|---|
+| Initial SWD flash | `frostbee-<model>-vX.Y.Z-complete.hex` |
+| Zigbee update | `frostbee-<model>-vX.Y.Z.zigbee` |
+
+The PROD Actions archive also includes each model’s `-signed.bin` and
+`-size.txt` files. Choose the exact model before flashing. SWD mass erase
+bypasses the running firmware’s OTA model checks.
 
 ## Initial Flash (ST-Link)
 
@@ -160,7 +231,10 @@ The first flash requires an ST-Link (or other SWD debugger) connected to SWDIO, 
 
 ### Using a pre-built production release
 
-Download the production `frostbee_complete.hex` from [Releases](../../releases), or use the HEX from a local `prod` build. Branch artifacts from Actions are development builds for testing only. This command mass-erases credentials:
+Download `frostbee-FBE_TH_1-vX.Y.Z-complete.hex` or
+`frostbee-FBE_WD_1-vX.Y.Z-complete.hex` from [Releases](https://github.com/kacpersledz/frostbee/releases).
+Rename the matching image to `frostbee_complete.hex` for the command below,
+or use the HEX from a local `prod` build. Branch artifacts from Actions are development builds for testing only. This command mass-erases credentials:
 
 ```bash
 # Give yourself 15 seconds to connect ST-Link pins (SWDIO, SWDCLK, GND)
@@ -170,21 +244,45 @@ openocd -f interface/stlink.cfg -f target/nrf52.cfg \
       program frostbee_complete.hex verify reset exit"
 ```
 
+## Home Assistant Integration
+
+| Integration | Setup |
+|---|---|
+| **Zigbee2MQTT** | External converter required — see [`zigbee2mqtt/`](zigbee2mqtt/README.md) |
+| **ZHA** | Use [standard cluster discovery](zha/README.md). The optional quirk is TH-only. |
+
+For Zigbee2MQTT 2.13.0, enable `advanced.enable_external_js: true` in `configuration.yaml`, install the shared converter once for both models by copying [`frostbee.js`](zigbee2mqtt/frostbee.js) into the Zigbee2MQTT data directory's `external_converters/` subdirectory, and restart Zigbee2MQTT. See the integration guide for Docker and Home Assistant add-on instructions.
+
 ## OTA Updates
 
-The tag workflow uses the prod profile. Manufacturer 0x1234, image type 1,
-endpoint 10 and 64-byte blocks are unchanged. The add-on now packs four
+All models use manufacturer `0x1234`, endpoint 10 and 64-byte blocks.
+Select the image type from the [model table](#supported-hardware).
+Release files follow `frostbee-<model>-vX.Y.Z.zigbee`. The add-on now packs four
 version bytes. To preserve the deployed `major << 24 | minor << 16 | patch`
 encoding, the wrapper maps release X.Y.Z to MCUboot X.Y.0+Z, keeping
 X.Y.Z in the Basic cluster. Use byte-sized components and tweak zero.
 An absent VERSION yields 0.0.0. The Zigbee subelement contains the Nordic
 multi-image package with one signed application.
 
+Use separate local OTA feeds for DEV and PROD when model IDs and versions
+coincide. A device refuses a same-version image. Deployed devices require
+their original signing key.
+
+The client checks both the offer and header IDs. The outer Zigbee header is
+outside the MCUboot signature. These checks protect against ordinary
+cross-model offers and mismatched headers. They cannot authenticate a
+deliberately relabeled signed payload under a shared key. Trial confirmation
+also requires the selected sensor to work, plus the original startup,
+battery and timing checks. Previously installed clients retain their old
+checks until upgraded.
+
+### Trial confirmation and rollback
+
 The pinned DFU target requests BOOT_UPGRADE_TEST. MCUboot validates the
 primary and swaps a valid candidate into it. A trial rejects OTA with BUSY,
-disables download resume and waits for ADC, SHT40, button and FOTA setup,
+disables download resume and waits for ADC, the selected sensor, button and FOTA setup,
 SKIP_STARTUP handling and a scheduled Zigbee callback. Fresh valid local
-temperature, humidity and battery readings permit confirmation before 60 s,
+readings from every required sensor channel and the battery ADC permit confirmation before 60 s,
 even without a coordinator. Only a trial arms the one-shot 65 s reset
 timer. Initialization or confirmation failure triggers a reset. Successful
 image_ok readback stops the timer. Confirmed startup tolerates button
@@ -220,7 +318,7 @@ Current app runtime switches to a temporary OTA transfer mode when download prog
 - ignore short-button forced reports while OTA is in progress (same reason)
 
 Increasing the APS duplicate table from 8 to 32 entries reduces the calculated minimum ZBOSS OTA request interval from 399 ms to 92 ms.
-With this change and Zigbee2MQTT’s **Image block response delay** manually set to **100 ms**, the measured update took approximately **23 minutes**, compared with approximately 60 minutes previously.
+See the [TH measurements](docs/FBE_TH_1.md#historical-measurements) for the observed transfer time and coordinator settings.
 
 How to verify that fast OTA mode is actually active:
 
@@ -231,22 +329,6 @@ How to verify that fast OTA mode is actually active:
 
 After an OTA error (or after reboot on success), the device returns to standard sleepy settings.
 
-### Coordinator outage recovery
-
-For a previously commissioned device, loss of the coordinator/parent starts bounded
-Zigbee recovery bursts without erasing ZBOSS NVRAM. Burst starts are retried after
-5, 10, and then 15 minutes; subsequent retries remain capped at 15 minutes. A short
-button press during an outage requests an immediate burst without increasing that
-backoff. Factory-new devices and factory-reset commissioning use the normal Zigbee
-flow and never enter outage recovery.
-
-Periodic sensor and battery alarms pause while the network is unavailable and resume
-after a confirmed rejoin. If an OTA transfer is active when the parent disappears,
-the transfer is aborted and sleepy behavior is restored; a later OTA can be started
-normally. Dev USB logs distinguish callback queueing, trigger dispatch, and the later
-Zigbee lifecycle result, and include the recovery epoch, attempt number, monotonic
-timestamp, and next backoff.
-
 If OTA is still too slow in your network, the next things to check are usually coordinator/router side limits instead of image format:
 
 - Zigbee2MQTT OTA block request pacing / in-flight block settings
@@ -256,19 +338,31 @@ If OTA is still too slow in your network, the next things to check are usually c
 
 In short: this change is expected to be enough for many SED deployments, but practical speed is still bounded by network quality and coordinator policy.
 
-## Home Assistant Integration
+## Hardware validation
 
-| Integration | Setup |
-|---|---|
-| **Zigbee2MQTT** | External converter required — see [`zigbee2mqtt/`](zigbee2mqtt/) |
-| **ZHA** | Works out of the box; optional quirk in [`zha/`](zha/) |
+Use a spare device and keep SWD available. Follow the sensor-specific checks
+in the [TH guide](docs/FBE_TH_1.md#hardware-validation) or
+[WD guide](docs/FBE_WD_1.md#hardware-validation) alongside these steps.
 
-For Zigbee2MQTT 2.13.0, enable `advanced.enable_external_js: true` in `configuration.yaml`, copy [`frostbee.js`](zigbee2mqtt/frostbee.js) into the Zigbee2MQTT data directory's `external_converters/` subdirectory, and restart Zigbee2MQTT. See the integration guide for Docker and Home Assistant add-on instructions.
+1. Flash the matching complete HEX over SWD. For DEV, open USB CDC with DTR.
+   Pair and verify the Basic model, measurement servers on endpoint 1 and
+   the OTA client on endpoint 10.
+2. Observe 600 s samples and configured reports for a full hour. Check
+   short-button reporting. Test the five-second reset on a disposable pairing.
+3. Compare ADC voltage with a meter, check the LiFePO4 percentage and observe
+   the 18-hour battery cycle. For current measurements use PROD with USB
+   and the debugger disconnected. Include idle time, parent poll pulses
+   and recovery after coordinator loss.
+4. Offer a wrong-type image and verify rejection. With a newer same-model
+   image, check transfer, reporting suspension, reboot, confirmation and
+   reporting resumption. Test interruption and failed-trial rollback.
+   See [qualification](QUALIFICATION.md) for the simulator and hardware checks.
 
 ## Project Structure
 
 ```
 frostbee/
+├── docs/                           # Model wiring and hardware validation
 ├── app/
 │   ├── src/
 │   │   ├── main.c                  # Main application
@@ -278,12 +372,14 @@ frostbee/
 │   │   └── zboss_mem_globals.c     # ZBOSS memory globals
 │   ├── boards/
 │   │   ├── nrf52840dongle_nrf52840.overlay  # Board pin assignments
+│   │   ├── FBE_WD_1.overlay        # BME280 on the shared bus
 │   │   ├── no-usb.overlay          # Production USB disablement
 │   │   └── partitions.dtsi         # Shared flash layout
 │   ├── sysbuild/
 │   │   ├── mcuboot.conf            # MCUboot sysbuild overrides
 │   │   └── mcuboot.overlay         # MCUboot board overrides
 │   ├── nice_nano_mbr.hex           # Nordic MBR (4KB, required for ST-Link flash)
+│   ├── FBE_WD_1.conf               # Weather sensor and OTA settings
 │   ├── dev.conf                    # Development profile
 │   ├── prod.conf                   # Production profile
 │   ├── prj.conf                    # Shared Zephyr configuration
@@ -297,8 +393,8 @@ frostbee/
 │       ├── frostbee_v1.kicad_pro   # KiCad project
 │       ├── frostbee_v1.kicad_sch   # Schematic
 │       └── frostbee_v1.kicad_pcb   # PCB layout
-├── scripts/                       # SDK setup, build and verification
-├── tests/                         # Battery, trial and simulator tests
+├── scripts/                       # SDK setup, build, verification and release packaging
+├── tests/                         # Battery, trial, simulator, variant, converter and release tests
 ├── zigbee2mqtt/                    # Z2M external converter
 ├── zha/                            # ZHA optional quirk
 └── QUALIFICATION.md                # Qualification scope and results

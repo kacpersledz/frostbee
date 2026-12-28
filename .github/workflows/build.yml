@@ -7,6 +7,9 @@ permissions:
 
 jobs:
   dev:
+    strategy:
+      matrix:
+        model: [FBE_TH_1, FBE_WD_1]
     runs-on: ubuntu-24.04
     env:
       SDK_DIR: ${{ github.workspace }}/sdk
@@ -19,17 +22,17 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: sh repo/tests/battery.sh && sh repo/tests/trial.sh
+      - run: sh repo/tests/battery.sh && sh repo/tests/trial.sh && bash repo/tests/variants.sh
+      - run: python3 repo/tests/package_release.py
       - run: repo/scripts/setup
-      - run: repo/scripts/build dev build
+      - run: repo/scripts/build dev build ${{ matrix.model }}
         env:
           MCUBOOT_SIGNING_KEY: ${{ secrets.MCUBOOT_SIGNING_KEY }}
       - uses: actions/upload-artifact@v4
         with:
-          name: frostbee-dev-NONPRODUCTION-${{ github.sha }}
+          name: frostbee-${{ matrix.model }}-dev-NONPRODUCTION-${{ github.sha }}
           path: |
             build/frostbee_complete.hex
             build/app/zephyr/zephyr.signed.bin
-            build/*.zigbee
             build/size.txt
           if-no-files-found: error

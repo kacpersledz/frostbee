@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 #include <stddef.h>
 #define DT_NODE_EXISTS(x) 1
-#define IS_ENABLED(x) (x)
+#define IS_ENABLED(x) ENABLED_##x
+#define ENABLED_CONFIG_ZIGBEE_FOTA 1
+#define ENABLED_CONFIG_BME280 (CONFIG_ZIGBEE_FOTA_IMAGE_TYPE == 2)
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -12,9 +14,20 @@ typedef int16_t zb_int16_t;
 typedef uint16_t zb_uint16_t;
 typedef uint8_t zb_uint8_t, zb_bufid_t;
 struct k_timer;
+#define CONFIG_ZIGBEE_FOTA_MANUFACTURER_ID 0x1234
+#define ZB_ZCL_OTA_UPGRADE_STATUS_START 3
+#define ZB_ZCL_OTA_UPGRADE_STATUS_RECEIVE 4
+#define ZB_ZCL_OTA_UPGRADE_STATUS_ABORT 5
+typedef struct {
+	int upgrade_status;
+	struct {
+		struct { unsigned manufacturer, image_type; } start;
+		struct { unsigned file_offset, data_length; uint8_t block_data[14]; } receive;
+	} upgrade;
+} zb_zcl_ota_upgrade_value_param_t;
 typedef struct {
 	int device_cb_id, status;
-	struct { struct { int upgrade_status; } ota_value_param; } cb_param;
+	struct { zb_zcl_ota_upgrade_value_param_t ota_value_param; } cb_param;
 } zb_zcl_device_callback_param_t;
 
 static zb_zcl_device_callback_param_t mock_cb;
@@ -57,11 +70,20 @@ static jmp_buf done;
 #define k_timer_start(t,ms,p) do { assert(!armed && ms == 65000 && p == K_NO_WAIT); armed = true; } while (0)
 #define k_sleep(duration) do { assert(duration == K_FOREVER); longjmp(done, 1); } while (0)
 
-static int read_sensor_once(int16_t *t, uint16_t *h)
+struct sensor_value { int val1, val2; };
+enum { SENSOR_CHAN_AMBIENT_TEMP, SENSOR_CHAN_HUMIDITY, SENSOR_CHAN_PRESS };
+static int pressure = 101325000, pressure_error, fetches;
+#define sensor_sample_fetch(...) (fetches++, sensor_error)
+#define sensor_channel_get(dev, chan, value) channel_get(chan, value)
+#define log_fixed2(...)
+
+static int channel_get(int channel, struct sensor_value *v)
 {
-	*t = temp;
-	*h = humidity;
-	return sensor_error;
+	int micro = channel == SENSOR_CHAN_PRESS ? pressure :
+		(channel == SENSOR_CHAN_AMBIENT_TEMP ? temp : humidity) * 10000;
+	v->val1 = micro / 1000000;
+	v->val2 = micro % 1000000;
+	return channel == SENSOR_CHAN_PRESS ? pressure_error : 0;
 }
 
 static int read_battery_once(uint8_t *v, uint8_t *pct)
@@ -145,6 +167,13 @@ int main(void)
 	assert(scheduled == check_trial && !writes);
 
 	readback = 1;
+#ifdef CONFIG_BME280
+	pressure_error = -EIO; reject(0); pressure_error = 0;
+	pressure = 29999999; reject(0);
+	pressure = 110000001; reject(0);
+	pressure = 101325000;
+	temp = 8501; reject(0); temp = 0;
+#endif
 	sensor_error = -1; reject(0); sensor_error = 0;
 	adc_error = -1; reject(0); adc_error = 0;
 	voltage = 0; reject(0); voltage = 32;
@@ -159,4 +188,39 @@ int main(void)
 	trial_timeout(NULL);
 	ota_callback(0);
 	assert(!armed && !resets && writes == 1 && running_image_confirmed && accepted == 1);
+
+	struct measurement_snapshot sample;
+	fetches = 0;
+	temp = -1234;
+	humidity = 5678;
+	assert(!read_sensor_once(&sample) && fetches == 1);
+	assert(sample.temperature == -1234 && sample.humidity == 5678);
+#ifdef CONFIG_BME280
+	_Static_assert(_Generic(sample.pressure, int16_t: 1, default: 0), "ZCL signed 16");
+	assert(sample.pressure == 1013);
+	pressure = 101350000;
+	assert(!read_sensor_once(&sample) && sample.pressure == 1014);
+	pressure = 0;
+	assert(read_sensor_once(&sample) == -ERANGE);
+#endif
+	zb_zcl_ota_upgrade_value_param_t *ota = &mock_cb.cb_param.ota_value_param;
+	ota->upgrade.start.manufacturer = 0x1234;
+	ota->upgrade.start.image_type = 3 - CONFIG_ZIGBEE_FOTA_IMAGE_TYPE;
+	ota->upgrade_status = ZB_ZCL_OTA_UPGRADE_STATUS_START;
+	ota_callback(0);
+	assert(ota->upgrade_status == ZB_ZCL_OTA_UPGRADE_STATUS_ABORT && accepted == 1);
+	ota->upgrade.start.image_type = CONFIG_ZIGBEE_FOTA_IMAGE_TYPE;
+	ota->upgrade_status = ZB_ZCL_OTA_UPGRADE_STATUS_START;
+	ota_callback(0);
+	assert(accepted == 2);
+	ota->upgrade_status = ZB_ZCL_OTA_UPGRADE_STATUS_RECEIVE;
+	ota->upgrade.receive.file_offset = 12;
+	ota->upgrade.receive.data_length = 1;
+	ota->upgrade.receive.block_data[0] = 3 - CONFIG_ZIGBEE_FOTA_IMAGE_TYPE;
+	ota_callback(0);
+	assert(ota->upgrade_status == ZB_ZCL_OTA_UPGRADE_STATUS_ABORT && accepted == 2);
+	ota->upgrade_status = ZB_ZCL_OTA_UPGRADE_STATUS_RECEIVE;
+	ota->upgrade.receive.block_data[0] = CONFIG_ZIGBEE_FOTA_IMAGE_TYPE;
+	ota_callback(0);
+	assert(accepted == 3);
 }

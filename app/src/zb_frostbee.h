@@ -1,9 +1,9 @@
 /*
  * Frostbee - Zigbee Device Definition
  *
- * Validated production shape:
- * - single endpoint
+ * Application endpoint:
  * - Basic, Identify, Power Config, Temp Measurement, Humidity server clusters
+ * - Pressure Measurement server on FBE_WD_1
  * - Identify client cluster
  *
  * SPDX-License-Identifier: MIT
@@ -13,13 +13,27 @@
 #define ZB_FROSTBEE_H 1
 
 #define FROSTBEE_ENDPOINT          1
-#define FROSTBEE_IN_CLUSTER_NUM    5
+#ifdef CONFIG_BME280
+#include <zcl/zb_zcl_pressure_measurement.h>
+#define FROSTBEE_MODEL "FBE_WD_1"
+#define FROSTBEE_IN_CLUSTER_NUM 6
+#define PRESSURE_ID ZB_ZCL_CLUSTER_ID_PRESSURE_MEASUREMENT,
+#define PRESSURE_CLUSTER \
+	ZB_ZCL_CLUSTER_DESC(ZB_ZCL_CLUSTER_ID_PRESSURE_MEASUREMENT, \
+		ZB_ZCL_ARRAY_SIZE(pressure_attr_list, zb_zcl_attr_t), \
+		pressure_attr_list, ZB_ZCL_CLUSTER_SERVER_ROLE, ZB_ZCL_MANUF_CODE_INVALID),
+#else
+#define FROSTBEE_MODEL "FBE_TH_1"
+#define FROSTBEE_IN_CLUSTER_NUM 5
+#define PRESSURE_ID
+#define PRESSURE_CLUSTER
+#endif
 #define FROSTBEE_OUT_CLUSTER_NUM   1
 
 #define FROSTBEE_REPORT_ATTR_COUNT \
 	(ZB_ZCL_TEMP_MEASUREMENT_REPORT_ATTR_COUNT + \
 	 ZB_ZCL_REL_HUMIDITY_MEASUREMENT_REPORT_ATTR_COUNT + \
-	 2)
+	 2 + IS_ENABLED(CONFIG_BME280))
 
 #define ZB_DECLARE_FROSTBEE_CLUSTER_LIST(                        \
 		cluster_list_name,                               \
@@ -69,6 +83,7 @@
 			(humidity_attr_list),                      \
 			ZB_ZCL_CLUSTER_SERVER_ROLE,                \
 			ZB_ZCL_MANUF_CODE_INVALID),                \
+		PRESSURE_CLUSTER \
 		ZB_ZCL_CLUSTER_DESC(                             \
 			ZB_ZCL_CLUSTER_ID_IDENTIFY,              \
 			ZB_ZCL_ARRAY_SIZE(                       \
@@ -97,6 +112,7 @@
 			ZB_ZCL_CLUSTER_ID_POWER_CONFIG,                           \
 			ZB_ZCL_CLUSTER_ID_TEMP_MEASUREMENT,                       \
 			ZB_ZCL_CLUSTER_ID_REL_HUMIDITY_MEASUREMENT,               \
+			PRESSURE_ID \
 			ZB_ZCL_CLUSTER_ID_IDENTIFY,                               \
 		}                                                                 \
 	}
