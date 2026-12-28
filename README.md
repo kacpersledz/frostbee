@@ -2,7 +2,11 @@
 
 Outdoor Zigbee temperature and humidity sensor based on the nRF52840 (nice!nano clone).
 
-Built with Zephyr RTOS / nRF Connect SDK, using the Sensirion SHT40 sensor and ZBOSS Zigbee stack (Sleepy End Device). Supports Zigbee OTA firmware updates via MCUboot.
+Built with Zephyr RTOS / nRF Connect SDK, using the SHT40 or BME280 sensor and ZBOSS Zigbee stack (Sleepy End Device). Supports Zigbee OTA firmware updates via MCUboot.
+
+The default hardware is `FBE_TH_1`. [Weather Display 1](WEATHER.md) (`FBE_WD_1`)
+uses a BME280 and adds atmospheric pressure. This revision has no display.
+The SHT40 wiring and PCB below apply to TH only.
 
 ## Features
 
@@ -64,16 +68,16 @@ The 3.45 V full-charge threshold reflects the resting voltage of a charged cell.
 
 | Measurement | Interval |
 |-------------|----------|
-| Temperature/Humidity | 600s (10 min) |
+| Temperature, humidity and WD pressure | 600s (10 min) |
 | Battery Voltage | 64800s (18h) |
 
-### Measured current consumption
+### Historical FBE_TH_1 current measurements
 
-On the test device, the prod firmware draws approximately **48.35 µA at idle** and **66.2 µA on average**, including regular Zigbee activity.
+FBE_WD_1 power consumption has not been measured. On the original TH test device, the prod firmware draws approximately **48.35 µA at idle** and **66.2 µA on average**, including regular Zigbee activity.
 
 ### Application Button (P0.31)
 
-- **Short press (< 1s):** Forces fresh temperature, humidity, battery voltage and charge measurements and sends all four values immediately when connected and not updating
+- **Short press (< 1s):** Measures and immediately reports temperature, humidity, battery voltage, charge and (on WD) pressure when connected and not updating.
 - **Long press (≥ 5s):** Factory reset — leaves network, erases NVRAM, reboots into pairing mode
 
 The board's hardware **RST/nRESET** button only resets the MCU. Use the P0.31
@@ -146,9 +150,13 @@ key for deployed devices. Compare the public key hashes in `size.txt`
 and increase the OTA version for each upgrade. Changing the trusted key
 requires installing the corresponding loader over SWD.
 
-Branch pushes run the fast tests and build, verify and report sizes for
-one dev image. Release tags run the tests and the same steps for one prod
-image, publish the release files and update the OTA index.
+Branch pushes test and verify DEV builds for both models. Each model gets
+its own Actions archive with the complete HEX, signed BIN and size report.
+Version tags build both PROD images before publishing a single release.
+The release workflow verifies the manufacturer, image type and version
+in each OTA header before generating the two-entry index. Each entry uses
+a URL pinned to its release tag. The legacy `frostbee.zigbee` alias always
+points to TH. See [hardware selection and build commands](WEATHER.md).
 
 ## Initial Flash (ST-Link)
 
@@ -160,7 +168,10 @@ The first flash requires an ST-Link (or other SWD debugger) connected to SWDIO, 
 
 ### Using a pre-built production release
 
-Download the production `frostbee_complete.hex` from [Releases](../../releases), or use the HEX from a local `prod` build. Branch artifacts from Actions are development builds for testing only. This command mass-erases credentials:
+Download `frostbee-FBE_TH_1-vX.Y.Z-complete.hex` or
+`frostbee-FBE_WD_1-vX.Y.Z-complete.hex` from [Releases](../../releases).
+Rename the matching image to `frostbee_complete.hex` for the command below,
+or use the HEX from a local `prod` build. Branch artifacts from Actions are development builds for testing only. This command mass-erases credentials:
 
 ```bash
 # Give yourself 15 seconds to connect ST-Link pins (SWDIO, SWDCLK, GND)
@@ -172,8 +183,9 @@ openocd -f interface/stlink.cfg -f target/nrf52.cfg \
 
 ## OTA Updates
 
-The tag workflow uses the prod profile. Manufacturer 0x1234, image type 1,
-endpoint 10 and 64-byte blocks are unchanged. The add-on now packs four
+Both models use manufacturer 0x1234, endpoint 10 and 64-byte blocks.
+FBE_TH_1 keeps image type 0x0001. FBE_WD_1 uses 0x0002.
+Release files follow `frostbee-<model>-vX.Y.Z.zigbee`. The add-on now packs four
 version bytes. To preserve the deployed `major << 24 | minor << 16 | patch`
 encoding, the wrapper maps release X.Y.Z to MCUboot X.Y.0+Z, keeping
 X.Y.Z in the Basic cluster. Use byte-sized components and tweak zero.
@@ -182,9 +194,9 @@ multi-image package with one signed application.
 
 The pinned DFU target requests BOOT_UPGRADE_TEST. MCUboot validates the
 primary and swaps a valid candidate into it. A trial rejects OTA with BUSY,
-disables download resume and waits for ADC, SHT40, button and FOTA setup,
+disables download resume and waits for ADC, the selected sensor, button and FOTA setup,
 SKIP_STARTUP handling and a scheduled Zigbee callback. Fresh valid local
-temperature, humidity and battery readings permit confirmation before 60 s,
+temperature, humidity, battery and (for WD) pressure readings permit confirmation before 60 s,
 even without a coordinator. Only a trial arms the one-shot 65 s reset
 timer. Initialization or confirmation failure triggers a reset. Successful
 image_ok readback stops the timer. Confirmed startup tolerates button

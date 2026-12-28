@@ -16,6 +16,8 @@ if not __debug__:
 
 root = Path(__file__).resolve().parents[1]
 out, profile, key = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3])
+model = sys.argv[4] if len(sys.argv) > 4 else "FBE_TH_1"
+image_type = {"FBE_TH_1": 1, "FBE_WD_1": 2}[model]
 app = out / "app/zephyr"
 boot = out / "mcuboot/zephyr"
 capacity = 450560
@@ -50,6 +52,26 @@ def inspect(folder, chosen, start, required, disabled=""):
         vector, = symbols.get_symbol_by_name("_vector_start")
         assert vector["st_value"] == start + (512 if folder == app else 0)
         if folder == app:
+            def symbol_bytes(name):
+                symbol, = symbols.get_symbol_by_name(name)
+                section = elf.get_section(symbol["st_shndx"])
+                offset = symbol["st_value"] - section["sh_addr"]
+                return section.data()[offset:offset + symbol["st_size"]]
+
+            weather = model == "FBE_WD_1"
+            # ZBOSS packed simple descriptor: server count, client count, cluster IDs.
+            servers = [0, 3, 1, 0x0402, 0x0405] + ([0x0403] if weather else [])
+            desc = symbol_bytes("simple_desc_frostbee_ep")
+            assert desc[6:] == struct.pack("<BB" + "H" * (len(servers) + 1),
+                                           len(servers), 1, *servers, 3)
+            assert bool(symbols.get_symbol_by_name("pressure_attr_list")) == weather
+            if weather:
+                # After the 10-byte cluster revision entry: ID, signed int16, read/report.
+                assert struct.unpack_from("<HBB", symbol_bytes("pressure_attr_list"), 10) == (0, 0x29, 5)
+                for option in ("MODE_FORCED", "TEMP_OVER_1X", "HUMIDITY_OVER_1X",
+                               "PRESS_OVER_1X", "FILTER_OFF"):
+                    assert cfg["BME280_" + option] == "y"
+
             # Strong overrides in the old firmware, also used with the new archive.
             for name, size in {"gc_iobuf_pool": 4264, "gc_bufs_busy_bitmap": 4,
                                "gc_cb_q": 180, "gc_nwk_in_q": 28, "gc_aps_retrans": 30,
@@ -85,6 +107,10 @@ for name, minimum in dict(MAIN_STACK_SIZE=4096, SYSTEM_WORKQUEUE_STACK_SIZE=2048
 assert cfg["ZIGBEE_FOTA_ENDPOINT"] == "10" and cfg["ZIGBEE_FOTA_DATA_BLOCK_SIZE"] == "64"
 
 raw = (app / "zephyr.bin").read_bytes()
+assert int(cfg["ZIGBEE_FOTA_IMAGE_TYPE"], 0) == image_type
+assert model.encode() in raw
+assert (cfg.get("BME280") == "y") == (image_type == 2)
+assert (cfg.get("SHT4X") == "y") == (image_type == 1)
 build_date = (app.parent / "build_date.txt").read_text().strip()
 assert re.fullmatch(r"[0-9]{8}", build_date) and build_date.encode() in raw, "Zigbee dateCode"
 signed = (app / "zephyr.signed.bin").read_bytes()
@@ -128,7 +154,8 @@ def verify_image(image):
 tlvs = verify_image(signed)
 ota_file, = out.glob("*.zigbee")
 ota = ota_file.read_bytes()
-assert struct.unpack_from("<IHHHHHI", ota) == (0x0BEEF11E, 256, 56, 0, 0x1234, 1, version)
+assert struct.unpack_from("<IHHHHHI", ota) == (0x0BEEF11E, 256, 56, 0, 0x1234, image_type, version)
+assert ota_file.name.startswith(f"1234-{image_type:04X}-")
 assert int(ota_file.name.split("-")[2], 16) == version
 assert struct.unpack_from("<IHI", ota, 52) == (len(ota), 0, len(ota) - 62)
 assert ota[62:] == (out / "dfu_multi_image.bin").read_bytes()
@@ -155,6 +182,8 @@ destination = str(out / "frostbee_complete.hex")
 complete.write_hex_file(destination)
 assert IntelHex(destination).todict() == complete.todict()
 report = f"""Profile {profile}  version {major}.{minor}.{patch}  OTA 0x{version:08x}
+Model {model}  manufacturer 0x1234  image type 0x{image_type:04x}
+MCUboot SHA256 {hashlib.sha256(loader).hexdigest()}
 Zigbee dateCode {build_date}
 Application payload {payload} B
 Raw BIN {len(raw)} B

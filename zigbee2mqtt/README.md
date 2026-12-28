@@ -1,7 +1,16 @@
 # Zigbee2MQTT Integration
 
 External converter for Frostbee sensor to make it a "supported" device in Zigbee2MQTT.
-Use `frostbee.js` as the primary converter file.
+Install only one converter. Both `frostbee.js` (primary) and `frostbee.mjs`
+include FBE_TH_1 and FBE_WD_1. WD adds measured pressure in hPa with a
+600 s minimum, 3600 s maximum and 1 hPa change threshold. Its battery
+percentage currently assumes LiFePO4. The hardware observations below
+apply to TH.
+
+Use the [shared OTA index](../README.md#z2m-automatic-ota-configuration)
+for both models. The release workflow adds WD to the index on the first
+dual-model release. Select image type 1 for TH and 2 for WD when testing
+local OTA files. The unqualified `frostbee.zigbee` alias is TH only.
 
 ## Installation (Zigbee2MQTT 2.13.0)
 
@@ -84,8 +93,8 @@ Zigbee2MQTT 2.13.0 is the validated and supported version for this converter.
 ## What this does
 
 - Registers Frostbee as a supported device (no more "Unsupported" warning)
-- Proper vendor name (Frostbee) and model (FBE_TH_1) in device list
-- Configures standard temperature, humidity, and battery clusters
+- Proper vendor name (Frostbee) and model (FBE_TH_1 or FBE_WD_1) in device list
+- Configures standard temperature, humidity, battery and (on WD) pressure clusters
 - Battery reporting with voltage and percentage
 
 ## Pairing lifecycle
@@ -150,7 +159,7 @@ If the converter loads but device still shows as unsupported:
 1. Check if the `zigbeeModel` in the converter matches the device
 2. In Z2M, go to the device → "Exposes" tab
 3. Look for the model ID reported by the device
-4. Update `zigbeeModel: ['FBE_TH_1']` to match exactly
+4. Check for `FBE_TH_1` or `FBE_WD_1` and install the matching firmware
 
 ### Battery not reporting
 

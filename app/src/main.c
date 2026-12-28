@@ -48,6 +48,9 @@ extern zb_af_endpoint_desc_t zigbee_fota_client_ep;
 
 LOG_MODULE_REGISTER(frostbee, LOG_LEVEL_INF);
 
+BUILD_ASSERT(IS_ENABLED(CONFIG_BME280) != IS_ENABLED(CONFIG_SHT4X));
+BUILD_ASSERT(CONFIG_ZIGBEE_FOTA_IMAGE_TYPE == (IS_ENABLED(CONFIG_BME280) ? 2 : 1));
+
 #define SENSOR_READ_INTERVAL_S   600
 #define BATTERY_READ_INTERVAL_S  64800
 #define SED_LONG_POLL_MS       3000
@@ -70,7 +73,13 @@ LOG_MODULE_REGISTER(frostbee, LOG_LEVEL_INF);
 #define VDIV_FACTOR     2
 
 #define FROSTBEE_TEMP_MIN_VALUE  (-4000)
+#ifdef CONFIG_BME280
+#define FROSTBEE_TEMP_MAX_VALUE  8500
+#define FROSTBEE_PRESS_MIN_VALUE 300
+#define FROSTBEE_PRESS_MAX_VALUE 1100
+#else
 #define FROSTBEE_TEMP_MAX_VALUE  12500
+#endif
 #define FROSTBEE_HUM_MIN_VALUE   0
 #define FROSTBEE_HUM_MAX_VALUE   10000
 
@@ -88,11 +97,15 @@ struct zb_device_ctx {
 	zb_uint16_t hum_measure_value;
 	zb_uint16_t hum_min_value;
 	zb_uint16_t hum_max_value;
+#ifdef CONFIG_BME280
+	zb_int16_t pressure, pressure_min, pressure_max;
+	zb_uint16_t pressure_tolerance;
+#endif
 };
 
 static struct zb_device_ctx dev_ctx;
 
-static const struct device *sht = DEVICE_DT_GET(DT_NODELABEL(sht40));
+static const struct device *env_sensor = DEVICE_DT_GET(DT_NODELABEL(environment));
 static const struct device *adc_dev = DEVICE_DT_GET(ADC_NODE);
 
 #if DT_NODE_EXISTS(RESET_BUTTON_NODE)
@@ -126,6 +139,9 @@ static uint32_t periodic_rearm_retries;
 struct measurement_snapshot {
 	zb_int16_t temperature;
 	zb_uint16_t humidity;
+#ifdef CONFIG_BME280
+	zb_int16_t pressure;
+#endif
 	zb_uint8_t battery_voltage;
 	zb_uint8_t battery_percentage;
 };
@@ -133,6 +149,9 @@ struct measurement_snapshot {
 enum button_report_frame {
 	BUTTON_REPORT_FRAME_TEMPERATURE,
 	BUTTON_REPORT_FRAME_HUMIDITY,
+#ifdef CONFIG_BME280
+	BUTTON_REPORT_FRAME_PRESSURE,
+#endif
 	BUTTON_REPORT_FRAME_POWER_CONFIG,
 };
 
@@ -238,6 +257,12 @@ ZB_ZCL_DECLARE_REL_HUMIDITY_MEASUREMENT_ATTRIB_LIST(
 	&dev_ctx.hum_min_value,
 	&dev_ctx.hum_max_value);
 
+#ifdef CONFIG_BME280
+ZB_ZCL_DECLARE_PRESSURE_MEASUREMENT_ATTRIB_LIST(pressure_attr_list,
+	&dev_ctx.pressure, &dev_ctx.pressure_min, &dev_ctx.pressure_max,
+	&dev_ctx.pressure_tolerance);
+#endif
+
 ZB_DECLARE_FROSTBEE_CLUSTER_LIST(
 	frostbee_clusters,
 	basic_attr_list,
@@ -271,7 +296,7 @@ static void clusters_attr_init(void)
 	dev_ctx.basic_attr.stack_version = 1;
 	dev_ctx.basic_attr.hw_version = 1;
 	ZB_ZCL_SET_STRING_VAL(dev_ctx.basic_attr.mf_name, "Frostbee", 8);
-	ZB_ZCL_SET_STRING_VAL(dev_ctx.basic_attr.model_id, "FBE_TH_1", 8);
+	ZB_ZCL_SET_STRING_VAL(dev_ctx.basic_attr.model_id, FROSTBEE_MODEL, 8);
 	ZB_ZCL_SET_STRING_VAL(dev_ctx.basic_attr.date_code, FROSTBEE_BUILD_DATE, 8);
 	ZB_ZCL_SET_STRING_VAL(dev_ctx.basic_attr.sw_ver, FROSTBEE_SW_VERSION,
 		ZB_ZCL_STRING_CONST_SIZE(FROSTBEE_SW_VERSION));
@@ -290,9 +315,15 @@ static void clusters_attr_init(void)
 	dev_ctx.hum_measure_value = ZB_ZCL_ATTR_REL_HUMIDITY_MEASUREMENT_VALUE_UNKNOWN;
 	dev_ctx.hum_min_value = FROSTBEE_HUM_MIN_VALUE;
 	dev_ctx.hum_max_value = FROSTBEE_HUM_MAX_VALUE;
+#ifdef CONFIG_BME280
+	dev_ctx.pressure = ZB_ZCL_ATTR_PRESSURE_MEASUREMENT_VALUE_UNKNOWN;
+	dev_ctx.pressure_min = FROSTBEE_PRESS_MIN_VALUE;
+	dev_ctx.pressure_max = FROSTBEE_PRESS_MAX_VALUE;
+	dev_ctx.pressure_tolerance = 1;
+#endif
 }
 
-static int read_sensor_once(zb_int16_t *temp_centi, zb_uint16_t *hum_centi)
+static int read_sensor_once(struct measurement_snapshot *sample)
 {
 	struct sensor_value temp;
 	struct sensor_value hum;
@@ -300,37 +331,55 @@ static int read_sensor_once(zb_int16_t *temp_centi, zb_uint16_t *hum_centi)
 	int64_t temp_micro;
 	int64_t hum_micro;
 
-	if (!device_is_ready(sht)) {
+	if (!device_is_ready(env_sensor)) {
 		return -ENODEV;
 	}
 
-	ret = sensor_sample_fetch(sht);
+	ret = sensor_sample_fetch(env_sensor);
 	if (ret < 0) {
 		return ret;
 	}
 
-	ret = sensor_channel_get(sht, SENSOR_CHAN_AMBIENT_TEMP, &temp);
+	ret = sensor_channel_get(env_sensor, SENSOR_CHAN_AMBIENT_TEMP, &temp);
 	if (ret < 0) {
 		return ret;
 	}
 
-	ret = sensor_channel_get(sht, SENSOR_CHAN_HUMIDITY, &hum);
+	ret = sensor_channel_get(env_sensor, SENSOR_CHAN_HUMIDITY, &hum);
 	if (ret < 0) {
 		return ret;
 	}
 
 	temp_micro = (int64_t)temp.val1 * 1000000LL + temp.val2;
 	hum_micro = (int64_t)hum.val1 * 1000000LL + hum.val2;
-	if (!atomic_get(&running_image_confirmed) &&
-	    (temp_micro < -40000000LL || temp_micro > 125000000LL ||
+#ifdef CONFIG_BME280
+	struct sensor_value pressure;
+
+	ret = sensor_channel_get(env_sensor, SENSOR_CHAN_PRESS, &pressure);
+	if (ret < 0) {
+		return ret;
+	}
+
+	/* Zephyr uses kPa. One ZCL count is 0.1 kPa (1 hPa). */
+	int64_t micro_kpa = (int64_t)pressure.val1 * 1000000LL + pressure.val2;
+
+	if (micro_kpa < FROSTBEE_PRESS_MIN_VALUE * 100000LL ||
+	    micro_kpa > FROSTBEE_PRESS_MAX_VALUE * 100000LL) {
+		return -ERANGE;
+	}
+	sample->pressure = (micro_kpa + 50000) / 100000;
+	LOG_INF("Pressure [hPa]: %d", sample->pressure);
+#endif
+	if ((IS_ENABLED(CONFIG_BME280) || !atomic_get(&running_image_confirmed)) &&
+	    (temp_micro < -40000000LL || temp_micro > FROSTBEE_TEMP_MAX_VALUE * 10000LL ||
 	     hum_micro < 0 || hum_micro > 100000000LL)) {
 		return -ERANGE;
 	}
-	*temp_centi = (zb_int16_t)(temp_micro / 10000);
-	*hum_centi = (zb_uint16_t)(hum_micro / 10000);
+	sample->temperature = (zb_int16_t)(temp_micro / 10000);
+	sample->humidity = (zb_uint16_t)(hum_micro / 10000);
 
-	log_fixed2("Temperature [C]", *temp_centi);
-	log_fixed2("Humidity [%]", *hum_centi);
+	log_fixed2("Temperature [C]", sample->temperature);
+	log_fixed2("Humidity [%]", sample->humidity);
 	return 0;
 }
 
@@ -386,6 +435,12 @@ static bool measurement_attributes_present(void)
 			ZB_ZCL_CLUSTER_ID_TEMP_MEASUREMENT,
 			ZB_ZCL_CLUSTER_SERVER_ROLE,
 			ZB_ZCL_ATTR_TEMP_MEASUREMENT_VALUE_ID) != NULL &&
+#ifdef CONFIG_BME280
+		zb_zcl_get_attr_desc_a(FROSTBEE_ENDPOINT,
+			ZB_ZCL_CLUSTER_ID_PRESSURE_MEASUREMENT,
+			ZB_ZCL_CLUSTER_SERVER_ROLE,
+			ZB_ZCL_ATTR_PRESSURE_MEASUREMENT_VALUE_ID) != NULL &&
+#endif
 		zb_zcl_get_attr_desc_a(FROSTBEE_ENDPOINT,
 			ZB_ZCL_CLUSTER_ID_REL_HUMIDITY_MEASUREMENT,
 			ZB_ZCL_CLUSTER_SERVER_ROLE,
@@ -400,8 +455,10 @@ static bool measurement_attributes_present(void)
 			ZB_ZCL_ATTR_POWER_CONFIG_BATTERY_PERCENTAGE_REMAINING_ID) != NULL;
 }
 
-static int commit_sensor_values(zb_int16_t temperature, zb_uint16_t humidity)
+static int commit_sensor_values(struct measurement_snapshot *sample)
 {
+	zb_int16_t temperature = sample->temperature;
+	zb_uint16_t humidity = sample->humidity;
 	zb_int16_t old_temperature = dev_ctx.temp_measure_value;
 	zb_uint16_t old_humidity = dev_ctx.hum_measure_value;
 	zb_zcl_status_t temp_status;
@@ -413,7 +470,16 @@ static int commit_sensor_values(zb_int16_t temperature, zb_uint16_t humidity)
 	humidity_status = set_measurement_attribute(
 		ZB_ZCL_CLUSTER_ID_REL_HUMIDITY_MEASUREMENT,
 		ZB_ZCL_ATTR_REL_HUMIDITY_MEASUREMENT_VALUE_ID, &humidity);
+#ifdef CONFIG_BME280
+	zb_int16_t old_pressure = dev_ctx.pressure;
+	zb_zcl_status_t pressure_status = set_measurement_attribute(
+		ZB_ZCL_CLUSTER_ID_PRESSURE_MEASUREMENT,
+		ZB_ZCL_ATTR_PRESSURE_MEASUREMENT_VALUE_ID, &sample->pressure);
+#endif
 	if (temp_status == ZB_ZCL_STATUS_SUCCESS &&
+#ifdef CONFIG_BME280
+	    pressure_status == ZB_ZCL_STATUS_SUCCESS &&
+#endif
 	    humidity_status == ZB_ZCL_STATUS_SUCCESS) {
 		return 0;
 	}
@@ -428,6 +494,11 @@ static int commit_sensor_values(zb_int16_t temperature, zb_uint16_t humidity)
 		ZB_ZCL_CLUSTER_ID_REL_HUMIDITY_MEASUREMENT,
 		ZB_ZCL_ATTR_REL_HUMIDITY_MEASUREMENT_VALUE_ID, &old_humidity);
 	LOG_WRN("Sensor rollback: humidity=%u", rollback_status);
+#ifdef CONFIG_BME280
+	rollback_status = set_measurement_attribute(ZB_ZCL_CLUSTER_ID_PRESSURE_MEASUREMENT,
+		ZB_ZCL_ATTR_PRESSURE_MEASUREMENT_VALUE_ID, &old_pressure);
+	LOG_WRN("Sensor rollback: pressure=%u", rollback_status);
+#endif
 	return -EIO;
 }
 
@@ -464,10 +535,13 @@ static int commit_measurement_snapshot(const struct measurement_snapshot *values
 	struct measurement_snapshot old = {
 		.temperature = dev_ctx.temp_measure_value,
 		.humidity = dev_ctx.hum_measure_value,
+#ifdef CONFIG_BME280
+		.pressure = dev_ctx.pressure,
+#endif
 		.battery_voltage = dev_ctx.battery_voltage,
 		.battery_percentage = dev_ctx.battery_percentage,
 	};
-	zb_zcl_status_t status[4];
+	zb_zcl_status_t status[4 + IS_ENABLED(CONFIG_BME280)];
 	zb_zcl_status_t rollback_status;
 
 	if (!measurement_attributes_present()) {
@@ -488,13 +562,25 @@ static int commit_measurement_snapshot(const struct measurement_snapshot *values
 
 	LOG_INF("Button report %u attribute commits: temp=%u hum=%u voltage=%u percentage=%u",
 		button_report.sequence_id, status[0], status[1], status[2], status[3]);
+#ifdef CONFIG_BME280
+	status[4] = set_measurement_attribute(ZB_ZCL_CLUSTER_ID_PRESSURE_MEASUREMENT,
+		ZB_ZCL_ATTR_PRESSURE_MEASUREMENT_VALUE_ID, (void *)&values->pressure);
+#endif
 	if (status[0] == ZB_ZCL_STATUS_SUCCESS &&
 	    status[1] == ZB_ZCL_STATUS_SUCCESS &&
 	    status[2] == ZB_ZCL_STATUS_SUCCESS &&
+#ifdef CONFIG_BME280
+	    status[4] == ZB_ZCL_STATUS_SUCCESS &&
+#endif
 	    status[3] == ZB_ZCL_STATUS_SUCCESS) {
 		return 0;
 	}
 
+#ifdef CONFIG_BME280
+	rollback_status = set_measurement_attribute(ZB_ZCL_CLUSTER_ID_PRESSURE_MEASUREMENT,
+		ZB_ZCL_ATTR_PRESSURE_MEASUREMENT_VALUE_ID, &old.pressure);
+	LOG_WRN("Button rollback pressure=%u", rollback_status);
+#endif
 	rollback_status = set_measurement_attribute(ZB_ZCL_CLUSTER_ID_TEMP_MEASUREMENT,
 		ZB_ZCL_ATTR_TEMP_MEASUREMENT_VALUE_ID, &old.temperature);
 	LOG_WRN("Button report %u rollback temperature=%u",
@@ -517,16 +603,15 @@ static int commit_measurement_snapshot(const struct measurement_snapshot *values
 
 static int sensor_report(void)
 {
-	zb_int16_t temperature;
-	zb_uint16_t humidity;
+	struct measurement_snapshot sample;
 	int ret;
 
 	k_mutex_lock(&sensor_mutex, K_FOREVER);
-	ret = read_sensor_once(&temperature, &humidity);
+	ret = read_sensor_once(&sample);
 	if (ret < 0) {
 		LOG_ERR("Sensor read failed: %d", ret);
 	} else {
-		ret = commit_sensor_values(temperature, humidity);
+		ret = commit_sensor_values(&sample);
 	}
 	k_mutex_unlock(&sensor_mutex);
 	return ret;
@@ -607,7 +692,7 @@ static void button_report_send_cb(zb_uint8_t bufid)
 	if (button_report.frame == BUTTON_REPORT_FRAME_POWER_CONFIG) {
 		button_report.completed++;
 		button_report.active = false;
-		LOG_INF("Button report %u completed: 4 attributes in 3 frames",
+		LOG_INF("Button report %u completed",
 			button_report.sequence_id);
 		button_report_log_counters();
 		button_report_start_next();
@@ -663,6 +748,14 @@ static zb_ret_t button_report_submit_frame(enum button_report_frame frame)
 		ZB_ZCL_PACKET_PUT_DATA8(cmd_ptr, ZB_ZCL_ATTR_TYPE_U16);
 		ZB_ZCL_PACKET_PUT_DATA16_VAL(cmd_ptr, button_report.values.humidity);
 		break;
+#ifdef CONFIG_BME280
+	case BUTTON_REPORT_FRAME_PRESSURE:
+		cluster_id = ZB_ZCL_CLUSTER_ID_PRESSURE_MEASUREMENT;
+		ZB_ZCL_PACKET_PUT_DATA16_VAL(cmd_ptr, ZB_ZCL_ATTR_PRESSURE_MEASUREMENT_VALUE_ID);
+		ZB_ZCL_PACKET_PUT_DATA8(cmd_ptr, ZB_ZCL_ATTR_TYPE_S16);
+		ZB_ZCL_PACKET_PUT_DATA16_VAL(cmd_ptr, (zb_uint16_t)button_report.values.pressure);
+		break;
+#endif
 	case BUTTON_REPORT_FRAME_POWER_CONFIG:
 		cluster_id = ZB_ZCL_CLUSTER_ID_POWER_CONFIG;
 		ZB_ZCL_PACKET_PUT_DATA16_VAL(cmd_ptr,
@@ -694,7 +787,7 @@ static zb_ret_t button_report_submit_frame(enum button_report_frame frame)
 	}
 	if (frame == BUTTON_REPORT_FRAME_POWER_CONFIG) {
 		button_report.queued++;
-		LOG_INF("Button report %u queued: 4 attributes in 3 frames",
+		LOG_INF("Button report %u queued",
 			button_report.sequence_id);
 	}
 	return RET_OK;
@@ -709,8 +802,7 @@ static bool button_report_begin(void)
 	button_report.sequence_id++;
 	button_report.active = true;
 	k_mutex_lock(&sensor_mutex, K_FOREVER);
-	sensor_ret = read_sensor_once(&button_report.values.temperature,
-		&button_report.values.humidity);
+	sensor_ret = read_sensor_once(&button_report.values);
 	battery_ret = read_battery_once(&button_report.values.battery_voltage,
 		&button_report.values.battery_percentage);
 	if (sensor_ret < 0 || battery_ret < 0) {
@@ -959,8 +1051,7 @@ K_TIMER_DEFINE(trial_timer, trial_timeout, NULL);
 /* Only queued after initialization and ZBOSS SKIP_STARTUP handling. */
 static void check_trial(zb_uint8_t param)
 {
-	zb_int16_t temperature;
-	zb_uint16_t humidity;
+	struct measurement_snapshot sample;
 	zb_uint8_t voltage, percentage;
 
 	if (atomic_get(&running_image_confirmed)) {
@@ -968,10 +1059,10 @@ static void check_trial(zb_uint8_t param)
 	}
 
 	k_mutex_lock(&sensor_mutex, K_FOREVER);
-	bool valid = read_sensor_once(&temperature, &humidity) == 0 &&
-		     temperature >= FROSTBEE_TEMP_MIN_VALUE &&
-		     temperature <= FROSTBEE_TEMP_MAX_VALUE &&
-		     humidity <= FROSTBEE_HUM_MAX_VALUE &&
+	bool valid = read_sensor_once(&sample) == 0 &&
+		     sample.temperature >= FROSTBEE_TEMP_MIN_VALUE &&
+		     sample.temperature <= FROSTBEE_TEMP_MAX_VALUE &&
+		     sample.humidity <= FROSTBEE_HUM_MAX_VALUE &&
 		     read_battery_once(&voltage, &percentage) == 0 &&
 		     voltage != 0 && percentage <= 200;
 	k_mutex_unlock(&sensor_mutex);
@@ -989,16 +1080,46 @@ static void check_trial(zb_uint8_t param)
 
 static void ota_callback(zb_bufid_t bufid)
 {
-	if (atomic_get(&running_image_confirmed)) {
-		zigbee_fota_zcl_cb(bufid);
-		return;
-	}
-
 	zb_zcl_device_callback_param_t *cb =
 		ZB_BUF_GET_PARAM(bufid, zb_zcl_device_callback_param_t);
+	bool confirmed = atomic_get(&running_image_confirmed);
+
 	if (cb->device_cb_id == ZB_ZCL_OTA_UPGRADE_VALUE_CB_ID) {
+		zb_zcl_ota_upgrade_value_param_t *ota = &cb->cb_param.ota_value_param;
+
 		cb->status = RET_OK;
-		cb->cb_param.ota_value_param.upgrade_status = ZB_ZCL_OTA_UPGRADE_STATUS_BUSY;
+		if (!confirmed) {
+			ota->upgrade_status = ZB_ZCL_OTA_UPGRADE_STATUS_BUSY;
+			return;
+		}
+		if (ota->upgrade_status == ZB_ZCL_OTA_UPGRADE_STATUS_START &&
+		    (ota->upgrade.start.manufacturer != CONFIG_ZIGBEE_FOTA_MANUFACTURER_ID ||
+		     ota->upgrade.start.image_type != CONFIG_ZIGBEE_FOTA_IMAGE_TYPE)) {
+			ota->upgrade_status = ZB_ZCL_OTA_UPGRADE_STATUS_ABORT;
+			return;
+		}
+		/* Check the little-endian IDs even across split header blocks. */
+		if (ota->upgrade_status == ZB_ZCL_OTA_UPGRADE_STATUS_RECEIVE &&
+		    ota->upgrade.receive.file_offset < 14) {
+			const uint8_t ids[] = {
+				CONFIG_ZIGBEE_FOTA_MANUFACTURER_ID & 0xff,
+				CONFIG_ZIGBEE_FOTA_MANUFACTURER_ID >> 8,
+				CONFIG_ZIGBEE_FOTA_IMAGE_TYPE & 0xff,
+				CONFIG_ZIGBEE_FOTA_IMAGE_TYPE >> 8,
+			};
+			for (unsigned i = 0; i < ota->upgrade.receive.data_length; i++) {
+				unsigned offset = ota->upgrade.receive.file_offset + i;
+
+				if (offset >= 10 && offset < 14 &&
+				    ota->upgrade.receive.block_data[i] != ids[offset - 10]) {
+					ota->upgrade_status = ZB_ZCL_OTA_UPGRADE_STATUS_ABORT;
+					return;
+				}
+			}
+		}
+	}
+	if (confirmed) {
+		zigbee_fota_zcl_cb(bufid);
 	}
 }
 
@@ -1446,8 +1567,8 @@ static int initialize(void)
 		return ret;
 	}
 
-	if (!device_is_ready(sht)) {
-		LOG_ERR("SHT4X not ready");
+	if (!device_is_ready(env_sensor)) {
+		LOG_ERR("Environmental sensor not ready");
 		return -ENODEV;
 	}
 
