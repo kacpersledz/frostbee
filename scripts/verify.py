@@ -52,9 +52,15 @@ def inspect(folder, chosen, start, required, disabled=""):
         if folder == app:
             # Strong overrides in the old firmware, also used with the new archive.
             for name, size in {"gc_iobuf_pool": 4264, "gc_bufs_busy_bitmap": 4,
-                               "gc_cb_q": 180, "gc_nwk_in_q": 28, "gc_aps_retrans": 30}.items():
+                               "gc_cb_q": 180, "gc_nwk_in_q": 28, "gc_aps_retrans": 30,
+                               "gc_dups_table": 32 * 3, "gc_aps_dups_table_size": 4}.items():
                 symbol, = symbols.get_symbol_by_name(name)
                 assert symbol["st_size"] == size and symbol["st_info"]["bind"] != "STB_WEAK", name
+            # OTA pacing reads the initialized count separately from table storage.
+            count, = symbols.get_symbol_by_name("gc_aps_dups_table_size")
+            section = elf.get_section(count["st_shndx"])
+            offset = count["st_value"] - section["sh_addr"]
+            assert struct.unpack_from("<I", section.data(), offset) == (32,), "APS duplicate count"
         ram = max(s["sh_addr"] + s["sh_size"] for s in elf.iter_sections()
                   if s["sh_flags"] & 2 and 0x20000000 <= s["sh_addr"] < 0x20040000)
     return cfg, ram - 0x20000000
@@ -79,6 +85,8 @@ for name, minimum in dict(MAIN_STACK_SIZE=4096, SYSTEM_WORKQUEUE_STACK_SIZE=2048
 assert cfg["ZIGBEE_FOTA_ENDPOINT"] == "10" and cfg["ZIGBEE_FOTA_DATA_BLOCK_SIZE"] == "64"
 
 raw = (app / "zephyr.bin").read_bytes()
+build_date = (app.parent / "build_date.txt").read_text().strip()
+assert re.fullmatch(r"[0-9]{8}", build_date) and build_date.encode() in raw, "Zigbee dateCode"
 signed = (app / "zephyr.signed.bin").read_bytes()
 loader = (boot / "zephyr.bin").read_bytes()
 assert len(signed) <= capacity and len(loader) <= 65536
@@ -147,6 +155,7 @@ destination = str(out / "frostbee_complete.hex")
 complete.write_hex_file(destination)
 assert IntelHex(destination).todict() == complete.todict()
 report = f"""Profile {profile}  version {major}.{minor}.{patch}  OTA 0x{version:08x}
+Zigbee dateCode {build_date}
 Application payload {payload} B
 Raw BIN {len(raw)} B
 Signed BIN {len(signed)} B

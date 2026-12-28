@@ -69,9 +69,7 @@ The 3.45 V full-charge threshold reflects the resting voltage of a charged cell.
 
 ### Measured current consumption
 
-The prod firmware draws **47.5 µA at idle** on the test device, down from approximately 62 µA (23% lower). Using GPIO PORT sensing for the P0.31 button reduced idle current to 49 µA. Powering down unused RAM saved another 1.5 µA.
-
-Average current and peaks have yet to be measured with both changes. An earlier 625 s INA226 measurement at the device supply recorded 63.5 µA idle, 82.5 µA average and peaks up to 12.8 mA, excluding BMS self-consumption.
+On the test device, the prod firmware draws approximately **48.35 µA at idle** and **66.2 µA on average**, including regular Zigbee activity.
 
 ### Application Button (P0.31)
 
@@ -126,7 +124,9 @@ MCUboot has no USB or serial recovery in either profile. Keep SWD available.
 
 Use `frostbee_complete.hex` for SWD, `app/zephyr/zephyr.signed.bin` for
 inspection and the top-level `*.zigbee` for OTA. See `size.txt` for sizes,
-addresses and hashes. The wrapper verifies both linked images, signature,
+addresses, hashes and the Zigbee `dateCode`. The build sets `dateCode` to
+the UTC date (`YYYYMMDD`) and honors `SOURCE_DATE_EPOCH`.
+The wrapper verifies both linked images, signature,
 OTA body and HEX before packaging. See [qualification](QUALIFICATION.md)
 for test scope, measurements and unresolved risks.
 
@@ -148,7 +148,7 @@ requires installing the corresponding loader over SWD.
 
 Branch pushes run the fast tests and build, verify and report sizes for
 one dev image. Release tags run the tests and the same steps for one prod
-image, publish the release files and update the OTA index. The second production build (1.0.1) is an example for local OTA testing only.
+image, publish the release files and update the OTA index.
 
 ## Initial Flash (ST-Link)
 
@@ -219,8 +219,8 @@ Current app runtime switches to a temporary OTA transfer mode when download prog
 - pause periodic sensor/battery attribute reports while OTA is in progress (to avoid extra unicast traffic competing with OTA blocks)
 - ignore short-button forced reports while OTA is in progress (same reason)
 
-This is a normal pattern for battery devices: stay low power most of the time, then temporarily poll aggressively during large transfers.
-
+Increasing the APS duplicate table from 8 to 32 entries reduces the calculated minimum ZBOSS OTA request interval from 399 ms to 92 ms.
+With this change and Zigbee2MQTT’s **Image block response delay** manually set to **100 ms**, the measured update took approximately **23 minutes**, compared with approximately 60 minutes previously.
 
 How to verify that fast OTA mode is actually active:
 

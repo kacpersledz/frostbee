@@ -5,6 +5,11 @@ cmake_minimum_required(VERSION 3.20.0)
 find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})
 project(frostbee)
 
+# CMake honors SOURCE_DATE_EPOCH for reproducible builds.
+string(TIMESTAMP build_date "%Y%m%d" UTC)
+target_compile_definitions(app PRIVATE FROSTBEE_BUILD_DATE="${build_date}")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/build_date.txt" "${build_date}\n")
+
 target_sources(app PRIVATE src/main.c)
 target_include_directories(app PRIVATE src)
 
