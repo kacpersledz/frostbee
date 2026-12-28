@@ -4,6 +4,7 @@
 #include <zephyr/drivers/spi.h>
 #include <zephyr/kernel.h>
 #include "panel.h"
+#include <string.h>
 
 #define EPD DT_NODELABEL(epaper)
 static const struct spi_dt_spec spi = SPI_DT_SPEC_GET(EPD, SPI_WORD_SET(8));
@@ -92,7 +93,7 @@ static int deep_sleep(void)
 	return gpio_pin_set_dt(&dc, 0);
 }
 
-static int update(panel_source render, const void *context)
+static int update(panel_source render, const void *context, const void *previous)
 {
 	uint8_t psr[] = {0x1f, 0x0d};
 	uint8_t resolution[] = {240, 1, 160};
@@ -111,6 +112,43 @@ static int update(panel_source render, const void *context)
 	for (int plane = 0; plane < 2; ++plane) {
 		TRY(command(plane ? 0x13 : 0x10));
 		for (unsigned x = 0; x < PANEL_WIDTH; x += 16) {
+			render(previous ? previous : context, x, 16, strip);
+			TRY(send_bytes(true, strip, sizeof(strip)));
+		}
+	}
+	if (previous) {
+		/* The display is rotated. Gate coordinates are columns and the
+		 * source range covers all 240 pixels, aligned to whole bytes. */
+		unsigned first = PANEL_WIDTH, end = 0;
+		uint8_t old[sizeof(strip)];
+		for (unsigned x = 0; x < PANEL_WIDTH; x += 16) {
+			render(previous, x, 16, old);
+			render(context, x, 16, strip);
+			if (memcmp(old, strip, sizeof(strip))) {
+				if (first == PANEL_WIDTH)
+					first = x;
+				end = x + 16;
+			}
+		}
+		/* Mandatory refreshes also run when the two frames match. */
+		if (!end) {
+			first = 0;
+			end = PANEL_WIDTH;
+		}
+		uint8_t window[] = {0, 239, first >> 8, first, (end - 1) >> 8, end - 1, 1};
+		uint8_t tsfix = 2, temperature = 0x6e;
+		cdi = 0xd7;
+		TRY(command(0xe0));
+		TRY(send_bytes(true, &tsfix, 1));
+		TRY(command(0xe5));
+		TRY(send_bytes(true, &temperature, 1));
+		TRY(command(0x50));
+		TRY(send_bytes(true, &cdi, 1));
+		TRY(command(0x91));
+		TRY(command(0x90));
+		TRY(send_bytes(true, window, sizeof(window)));
+		TRY(command(0x13));
+		for (unsigned x = first; x < end; x += 16) {
 			render(context, x, 16, strip);
 			TRY(send_bytes(true, strip, sizeof(strip)));
 		}
@@ -118,13 +156,15 @@ static int update(panel_source render, const void *context)
 	TRY(operate(0x04));
 	TRY(operate(0x12));
 	TRY(operate(0x02));
+	if (previous)
+		TRY(command(0x92));
 	return deep_sleep();
 }
 
-static int refresh(panel_source render, const void *context)
+static int refresh(panel_source render, const void *context, const void *previous)
 {
 	TRY(reset_panel());
-	int rc = update(render, context);
+	int rc = update(render, context, previous);
 
 	/* After an interrupted refresh only reset can safely recover the parser.
 	 * If power-off also fails, reset to standby before trying the sleep key. */
@@ -136,7 +176,7 @@ static int refresh(panel_source render, const void *context)
 	return rc;
 }
 
-int panel_refresh(panel_source render, const void *context)
+int panel_refresh(panel_source render, const void *context, const void *previous)
 {
 	if (!spi_is_ready_dt(&spi) || !gpio_is_ready_dt(&dc) ||
 	    !gpio_is_ready_dt(&reset) || !gpio_is_ready_dt(&busy)) {
@@ -152,7 +192,7 @@ int panel_refresh(panel_source render, const void *context)
 	if (!rc) {
 		rc = gpio_pin_interrupt_configure_dt(&busy, GPIO_INT_EDGE_BOTH);
 		if (!rc) {
-			rc = refresh(render, context);
+			rc = refresh(render, context, previous);
 		}
 		int disable = gpio_pin_interrupt_configure_dt(&busy, GPIO_INT_DISABLE);
 		int remove = gpio_remove_callback(busy.port, &busy_cb);

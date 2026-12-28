@@ -16,7 +16,7 @@ static int dc, reset, spi;
 static struct pin { int port, pin; } busy;
 static int64_t now;
 static int pulse, stuck, fail, n;
-static uint8_t commands[32], planes[2][12480];
+static uint8_t commands[32], planes[2][37440];
 static size_t used[2];
 
 static int64_t k_uptime_get(void) { return now; }
@@ -140,6 +140,14 @@ static int spi_write_dt(int *bus, struct spi_buf_set *tx)
 		assert(b.len == 2 && !memcmp(b.buf, "\x1f\x0d", 2));
 	} else if (op == 0x61) {
 		assert(b.len == 3 && !memcmp(b.buf, "\xf0\x01\xa0", 3));
+	} else if (op == 0x90) {
+		assert(b.len == 7 && b.buf[0] == 0 && b.buf[1] == 239 && b.buf[6] == 1);
+		assert((b.buf[2] * 256 + b.buf[3]) < (b.buf[4] * 256 + b.buf[5]));
+		assert(b.buf[4] * 256 + b.buf[5] < PANEL_WIDTH);
+	} else if (op == 0xe0 || op == 0xe5) {
+		assert(b.len == 1 && *b.buf == (op == 0xe0 ? 2 : 0x6e));
+	} else if (op == 0x50 && *b.buf == 0xd7) {
+		assert(b.len == 1);
 	} else {
 		assert(b.len == 1 && (op == 0x50 || op == 7));
 		assert(*b.buf == (op == 7 ? 0xa5 : 0x97));
@@ -154,7 +162,7 @@ static int run(struct screen *screen, int fault, int bad_opcode)
 	now = n = used[0] = used[1] = 0;
 	stuck = fault;
 	fail = bad_opcode;
-	int rc = panel_refresh(render_strip, screen);
+	int rc = panel_refresh(render_strip, screen, NULL);
 	assert(!armed && !registered && released && !dc && !reset);
 	return rc;
 }
@@ -166,7 +174,7 @@ static int locked, battery_error, submissions, sensor_error, commits;
 static int16_t temperature = 2100;
 static struct weather queued;
 struct measurement_snapshot {
-	int16_t temperature, pressure;
+	int16_t temperature, pressure, pressure_tenths;
 	uint16_t humidity;
 	uint8_t battery_voltage, battery_percentage;
 };
@@ -199,7 +207,9 @@ void display_submit(struct weather values)
 }
 #define FROSTBEE_DISPLAY
 #define LOG_ERR(...) ((void)0)
+void dashboard_startup(struct weather *w) { display_submit(*w); }
 #include "startup.h"
+static void display_latest(void) { display_submit(latest); }
 
 static void test_battery_failure(void)
 {
@@ -220,7 +230,7 @@ static void expect_update(struct display_state *state, bool refresh)
 {
 	n = used[0] = used[1] = 0;
 	assert(display_update(state, queued) == 0);
-	assert(n == (refresh ? 9 : 0));
+	assert(n == (refresh ? (state->partial_count ? 16 : 9) : 0));
 }
 
 static void test_environment(void)
@@ -342,7 +352,8 @@ int main(int argc, char **argv)
 	assert(!display_update(&state, w) && n == 9);
 	n = used[0] = used[1] = 0;
 	w.pressure++;
-	assert(!display_update(&state, w) && n == 9);
+	w.limit = 1;
+	assert(!display_update(&state, w) && n == 16);
 	n = used[0] = used[1] = 0;
 	w.battery = 0;
 	assert(!display_update(&state, w) && n == 9);

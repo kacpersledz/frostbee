@@ -45,3 +45,8 @@
 		busy-gpios = <&gpio1 15 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>;
 	};
 };
+
+/* Fixed ABI across WD images. Exclude the last 2 KiB from Zephyr allocations. */
+&sram0 {
+	reg = <0x20000000 0x3f800>;
+};

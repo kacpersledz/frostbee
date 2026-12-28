@@ -28,7 +28,17 @@
 #define PRESSURE_ID
 #define PRESSURE_CLUSTER
 #endif
-#define FROSTBEE_OUT_CLUSTER_NUM   1
+#ifdef FROSTBEE_DISPLAY
+#define FROSTBEE_OUT_CLUSTER_NUM 3
+#define DISPLAY_IDS ZB_ZCL_CLUSTER_ID_TIME, 0xfc71,
+#define DISPLAY_CLUSTERS \
+	{ZB_ZCL_CLUSTER_ID_TIME, 0, NULL, ZB_ZCL_CLUSTER_CLIENT_ROLE, ZB_ZCL_MANUF_CODE_INVALID, NULL}, \
+	{0xfc71, 0, NULL, ZB_ZCL_CLUSTER_CLIENT_ROLE, 0xfff1, NULL},
+#else
+#define FROSTBEE_OUT_CLUSTER_NUM 1
+#define DISPLAY_IDS
+#define DISPLAY_CLUSTERS
+#endif
 
 #define FROSTBEE_REPORT_ATTR_COUNT \
 	(ZB_ZCL_TEMP_MEASUREMENT_REPORT_ATTR_COUNT + \
@@ -84,6 +94,7 @@
 			ZB_ZCL_CLUSTER_SERVER_ROLE,                \
 			ZB_ZCL_MANUF_CODE_INVALID),                \
 		PRESSURE_CLUSTER \
+		DISPLAY_CLUSTERS \
 		ZB_ZCL_CLUSTER_DESC(                             \
 			ZB_ZCL_CLUSTER_ID_IDENTIFY,              \
 			ZB_ZCL_ARRAY_SIZE(                       \
@@ -113,6 +124,7 @@
 			ZB_ZCL_CLUSTER_ID_TEMP_MEASUREMENT,                       \
 			ZB_ZCL_CLUSTER_ID_REL_HUMIDITY_MEASUREMENT,               \
 			PRESSURE_ID \
+			DISPLAY_IDS \
 			ZB_ZCL_CLUSTER_ID_IDENTIFY,                               \
 		}                                                                 \
 	}

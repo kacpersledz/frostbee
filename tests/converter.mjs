@@ -12,6 +12,9 @@ for (const definitions of [commonJS, modules]) {
         assert.deepEqual(d.zigbeeModel, [d.model]);
         assert.equal(d.ota, true);
         const expected = ['temperature', 'humidity', 'battery', 'voltage'];
+        assert.deepEqual((definition.options ?? []).map(o => o.name), weather ?
+            ['active_hours_start', 'active_hours_end', 'dark_mode', 'partial_refreshes_before_full',
+                'weather_entity', 'external_sensor'] : []);
         if (weather) expected.push('pressure');
         assert.deepEqual(d.exposes.map(e => e.name).sort(), expected.sort());
         const pressure = d.fromZigbee.find(c => c.cluster === 'msPressureMeasurement');

@@ -55,7 +55,11 @@ BUILD_ASSERT(IS_ENABLED(CONFIG_BME280) != IS_ENABLED(CONFIG_SHT4X));
 BUILD_ASSERT(CONFIG_ZIGBEE_FOTA_IMAGE_TYPE == (IS_ENABLED(CONFIG_BME280) ? 2 : 1));
 
 #define SENSOR_READ_INTERVAL_S   600
+#ifdef FROSTBEE_DISPLAY
+#define BATTERY_READ_INTERVAL_S  86400
+#else
 #define BATTERY_READ_INTERVAL_S  64800
+#endif
 #define SED_LONG_POLL_MS       3000
 #define OTA_LONG_POLL_MS         500
 
@@ -144,6 +148,9 @@ struct measurement_snapshot {
 	zb_uint16_t humidity;
 #ifdef CONFIG_BME280
 	zb_int16_t pressure;
+#ifdef FROSTBEE_DISPLAY
+	int16_t pressure_tenths;
+#endif
 #endif
 	zb_uint8_t battery_voltage;
 	zb_uint8_t battery_percentage;
@@ -371,6 +378,9 @@ static int read_sensor_once(struct measurement_snapshot *sample)
 		return -ERANGE;
 	}
 	sample->pressure = (micro_kpa + 50000) / 100000;
+#ifdef FROSTBEE_DISPLAY
+	sample->pressure_tenths = (micro_kpa + 5000) / 10000;
+#endif
 	LOG_INF("Pressure [hPa]: %d", sample->pressure);
 #endif
 	if ((IS_ENABLED(CONFIG_BME280) || !atomic_get(&running_image_confirmed)) &&
@@ -633,12 +643,8 @@ static void record_environment(int result, const struct measurement_snapshot *sa
 	latest.temperature = sample->temperature;
 	latest.humidity = sample->humidity;
 	latest.pressure = sample->pressure;
+	latest.pressure_tenths = sample->pressure_tenths;
 	latest.environment = ENV_VALID;
-}
-
-static void display_latest(void)
-{
-	display_submit(latest);
 }
 
 static void display_startup(void)
@@ -651,7 +657,7 @@ static void display_startup(void)
 		weather_battery(&latest, sample.battery_percentage);
 	}
 	k_mutex_unlock(&sensor_mutex);
-	display_latest();
+	dashboard_startup(&latest);
 }
 #endif
 
@@ -870,7 +876,7 @@ static bool button_report_begin(void)
 	if (!battery_ret) {
 		weather_battery(&latest, button_report.values.battery_percentage);
 	}
-	display_latest();
+	dashboard_cycle(&latest, true);
 #endif
 	if (sensor_ret < 0 || battery_ret < 0) {
 		k_mutex_unlock(&sensor_mutex);
@@ -941,10 +947,11 @@ static void sensor_periodic(zb_bufid_t bufid)
 	if (!atomic_get(&zigbee_network_ready) || atomic_get(&recovery_active)) {
 		return;
 	}
-	if (!ota_in_progress) {
+	if (!ota_in_progress || IS_ENABLED(CONFIG_BME280)) {
 		(void)sensor_report();
 #ifdef FROSTBEE_DISPLAY
-		display_latest();
+		if (!ota_in_progress)
+			dashboard_cycle(&latest, false);
 #endif
 	}
 	ZB_SCHEDULE_APP_ALARM(sensor_periodic, 0,
@@ -958,11 +965,8 @@ static void battery_periodic(zb_bufid_t bufid)
 	if (!atomic_get(&zigbee_network_ready) || atomic_get(&recovery_active)) {
 		return;
 	}
-	if (!ota_in_progress) {
+	if (!ota_in_progress || IS_ENABLED(CONFIG_BME280)) {
 		(void)battery_report();
-#ifdef FROSTBEE_DISPLAY
-		display_latest();
-#endif
 	}
 	ZB_SCHEDULE_APP_ALARM(battery_periodic, 0,
 			      (zb_time_t)BATTERY_READ_INTERVAL_S *
@@ -1208,6 +1212,9 @@ static void set_ota_poll_mode(bool enabled)
 
 static void cancel_periodic_alarms(void)
 {
+#ifdef FROSTBEE_DISPLAY
+	dashboard_cancel();
+#endif
 	zb_ret_t ret;
 
 	ret = ZB_SCHEDULE_APP_ALARM_CANCEL(sensor_periodic, 0);
@@ -1503,7 +1510,7 @@ static void network_ready_after_signal(zb_zdo_app_signal_type_t sig)
 		measurement_update();
 	}
 #ifdef FROSTBEE_DISPLAY
-	display_latest();
+	dashboard_cycle(&latest, false);
 #endif
 	schedule_periodic_alarms();
 }
@@ -1677,6 +1684,7 @@ static int initialize(void)
 	ZB_AF_REGISTER_DEVICE_CTX(&frostbee_ctx);
 
 #ifdef FROSTBEE_DISPLAY
+	dashboard_register();
 	display_startup();
 #endif
 	zigbee_enable();
@@ -1690,7 +1698,13 @@ static int initialize(void)
 int main(void)
 {
 #ifdef CONFIG_RAM_POWER_DOWN_LIBRARY
+#ifdef FROSTBEE_DISPLAY
+	/* Keep RAM8 section 5 powered across System ON sleep and reset. */
+	extern char _image_ram_end[];
+	power_down_ram((uintptr_t)_image_ram_end, 0x20038000);
+#else
 	power_down_unused_ram();
+#endif
 #endif
 	atomic_set(&running_image_confirmed, boot_is_img_confirmed());
 	if (!atomic_get(&running_image_confirmed)) {

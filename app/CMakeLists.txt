@@ -21,6 +21,6 @@ if(CONFIG_LTO)
 endif()
 
 if(CONFIG_DT_HAS_WEACT_UC8253C_370BW_ENABLED)
-  target_sources(app PRIVATE src/uc8253c.c src/weather_display.c)
+  target_sources(app PRIVATE src/uc8253c.c src/weather_display.c src/date.c src/dashboard.c)
   target_compile_definitions(app PRIVATE FROSTBEE_DISPLAY)
 endif()

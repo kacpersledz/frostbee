@@ -1,0 +1,44 @@
+# Paste into the YAML editor for one Home Assistant automation.
+alias: Espressbee Weather Display 1 hourly forecast
+triggers:
+  - trigger: homeassistant
+    event: start
+  - trigger: time_pattern
+    minutes: "0"
+actions:
+  - repeat:
+      for_each:
+        - weather.forecast_dom
+        # - weather.forecast_garden
+      sequence:
+        - action: weather.get_forecasts
+          target:
+            entity_id: "{{ repeat.item }}"
+          data:
+            type: hourly
+          response_variable: hourly
+          continue_on_error: true
+        - if:
+            - condition: template
+              value_template: "{{ hourly is defined and repeat.item in hourly }}"
+          then:
+            - action: mqtt.publish
+              data:
+                topic: "espressbee/forecast/{{ repeat.item }}"
+                retain: true
+                payload: >-
+                  {% set published = utcnow() %}
+                  {% set start = as_timestamp(published) %}
+                  {% set ns = namespace(points=[]) %}
+                  {% for p in hourly[repeat.item].forecast | default([]) %}
+                    {% set at = as_timestamp(p.datetime, 0) %}
+                    {% if start < at <= start + 86400 and ns.points | length < 24 %}
+                      {% set ns.points = ns.points + [dict(
+                        datetime=p.datetime,
+                        condition=p.condition | default(none),
+                        temperature=p.temperature | default(none),
+                        precipitation=p.precipitation | default(none))] %}
+                    {% endif %}
+                  {% endfor %}
+                  {{ dict(published_at=published.isoformat(), forecast=ns.points) | to_json }}
+mode: single
