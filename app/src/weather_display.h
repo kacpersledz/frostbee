@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include <stdint.h>
+#include <stdbool.h>
 
 struct weather {
 	int16_t temperature; /* hundredths °C */
 	uint16_t humidity;   /* hundredths % */
 	int16_t pressure;    /* hPa */
 	uint8_t battery;     /* half % */
+	bool environment_valid; /* BME280 channels sampled together */
+	bool inverted;
 };
 
 void display_submit(struct weather values);

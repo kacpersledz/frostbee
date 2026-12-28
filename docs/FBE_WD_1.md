@@ -53,6 +53,67 @@ uses the temperature and humidity reporting window (600–3600 s) with a
 standard pressure cluster directly. Actual reporting depends on coordinator
 binding and configuration.
 
+## Dashboard
+
+![Normal dashboard with sample readings](dashboard/normal.png)
+![Inverted dashboard with sample readings](dashboard/dark.png)
+
+The **WEW.** section shows indoor temperature to 0.1 °C and relative humidity
+to 1%. The gauge shows local pressure in whole hPa. The battery outline fills
+from the right using the existing half-percent Zigbee charge estimate,
+rounded to 24 pixels. An empty outline means zero visible fill. A question
+mark means the ADC has yet to supply a valid estimate.
+
+The header reserves space for the Polish weekday, day and month (for example
+“środa, 8 października”). Dashes stand in for the date, **ZEW.** outdoor
+readings and pressure change. Each of five forecast cells reserves the time,
+condition, temperature and rainfall. All five 24-hour plots retain their axes
+and show dashes without a series. Only the pressure plot carries the shared
+time scale from −24h to “teraz”. No clock, forecast, remote readings or history
+feed the dashboard yet.
+
+[Missing local sample](dashboard/missing.png) ·
+[Low battery and negative temperature](dashboard/low.png) ·
+[Unknown battery](dashboard/unknown.png)
+
+### Rendering and previews
+
+The display queue carries a [snapshot](../app/src/weather_display.h).
+The three BME280 channels share a validity flag because a read succeeds or
+fails as a group. Startup still waits for the first successful local sample
+before submitting a screen. Later failed reads retain the last good values.
+The missing-sample fixture exercises the renderer independently of this policy.
+
+The [renderer](../app/src/weather_render.h) formats integers once, scales
+the bold numerals to their allotted boxes and draws packed monochrome
+[assets](../app/src/dashboard_assets.h) directly into requested columns.
+Normal polarity is the default. Setting the snapshot's `inverted` flag
+complements every output byte, including white space. There is no runtime
+setting. Only displayed changes, including polarity and quantized charge,
+invalidate a successful screen.
+
+Run from the repository root with a C11 compiler. The optional directory
+argument writes binary PBMs from the actual panel source. ImageMagick
+converts these to the PNGs above.
+
+```sh
+out=$(mktemp -d)
+sh tests/display.sh "$out"
+for file in "$out"/*.pbm; do
+    convert "$file" -strip "docs/dashboard/$(basename "$file" .pbm).png"
+done
+```
+
+![Weather symbols in condition order](dashboard/icons.png)
+
+The first row shows unknown, sun, clear night, partly cloudy, cloudy,
+rain, pouring rain and snow. The second shows sleet, fog, hail, lightning,
+thunderstorms, wind, cloudy wind and exceptional conditions. Clear night
+is the only distinct night bitmap. The old moon's lower rows changed sides,
+breaking the crescent. The corrected 12-bit rows form a continuous lower
+arc opening toward the upper right. Bit 11 stays on the left for every icon.
+Only the unknown symbol appears in production.
+
 ## Hardware validation
 
 Basic PROD testing confirmed ST-Link flashing, pairing, recognition as
@@ -103,10 +164,9 @@ SPI. Leave 029, 031, 015, 024 and 100 connected as before. This avoids
 
 The pinned Zephyr 4.4.2 uc81xx driver supports UC8151D, UC8175, UC8176 and
 UC8179. No matching profile was found in the Nordic drivers. The
-[Python driver](https://github.com/andriydread/UC8253C_epaper.driver) and
-[Espressbee component](https://github.com/qxtno/espressbee-display/tree/d70b014/components/uc8253c)
-target this panel but require other runtimes. The dedicated Zephyr SPI/GPIO
-implementation follows Espressbee's monochrome OTP protocol for the
+[Python driver](https://github.com/andriydread/UC8253C_epaper.driver) targets
+this panel but requires another runtime. The dedicated Zephyr SPI/GPIO
+implementation uses the monochrome OTP protocol for the
 [UC8253C](https://github.com/WeActStudio/WeActStudio.EpaperModule/blob/496102666f7298b6910fa0ba3e33dcd5d3f01ebb/Doc/UC8253_Datasheet.pdf).
 Do not assume compatibility with red or different OTP panels. Partial updates
 require restoring the previous image after sleep and validating a forced
@@ -116,15 +176,13 @@ A 416 × 240 one-bit plane is 12,480 bytes. Each plane is rendered from the
 same snapshot in 26 strips of 480 bytes on the existing main stack. A
 single-entry queue keeps the latest sample while the panel is occupied.
 The producer merges sensor and battery readings before queueing each copy.
-Startup queues a screen before enabling Zigbee, so no coordinator is needed.
-The main thread compares formatted text, including units and placeholders,
+On a successful read, startup queues a screen before enabling Zigbee, so no coordinator is needed.
+The main thread compares the formatted snapshot
 against the last successful screen. Joining or pressing the button with the
 same displayed values leaves the panel asleep. A reboot or any refresh
 failure invalidates the comparison and forces a full update on the next sample.
 
-Battery charge is rounded from half-percent ZCL units. An unavailable ADC
-shows `-- % BAT` until the first valid reading. Later failures preserve that
-reading, including a real 0%. ADC setup failures are retried on the next
+ADC setup failures are retried on the next
 scheduled or requested battery read. Display updates do not alter Zigbee
 attribute commits, the button report's all-or-nothing checks or OTA trial
 confirmation requirements.
@@ -132,8 +190,8 @@ confirmation requirements.
 ### BUSY and shutdown
 
 The UC8253C A0.6 datasheet (RST_N, Power ON/OFF Sequence and BUSY_N Signal)
-specifies at least 50 µs reset low and more than 1 ms after release. We keep
-Espressbee's 2 ms for each. PON, DRF and POF assert BUSY low and return high
+specifies at least 50 µs reset low and more than 1 ms after release. We use
+2 ms for each. PON, DRF and POF assert BUSY low and return high
 on completion. The table gives no minimum pulse width. The 200 µs delay after
 DRF assertion applies to status reads, which this write-only connection omits.
 

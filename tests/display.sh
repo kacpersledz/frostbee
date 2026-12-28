@@ -7,4 +7,4 @@ trap 'rm -rf "$tmp"' EXIT
 sed -n '/^#define TRY/,$p' app/src/uc8253c.c > "$tmp/controller.h"
 sed -n '/^static struct weather latest =/,/^#endif/p' app/src/main.c | sed '$d' > "$tmp/startup.h"
 cc -std=c11 -Wall -Wextra -Werror -Iapp/src -I"$tmp" tests/display.c -o "$tmp/display"
-"$tmp/display"
+"$tmp/display" "$@"

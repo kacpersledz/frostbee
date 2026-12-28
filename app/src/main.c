@@ -619,8 +619,7 @@ static int commit_measurement_snapshot(const struct measurement_snapshot *values
 }
 
 #ifdef FROSTBEE_DISPLAY
-/* Startup runs before zigbee_enable(). Afterwards the Zigbee thread is
- * the sole producer. The display thread only sees copies from the queue. */
+/* After startup only Zigbee writes this snapshot. The display receives copies. */
 static struct weather latest = { .battery = BATTERY_UNAVAILABLE };
 
 static void record_environment(const struct measurement_snapshot *sample)
@@ -628,11 +627,12 @@ static void record_environment(const struct measurement_snapshot *sample)
 	latest.temperature = sample->temperature;
 	latest.humidity = sample->humidity;
 	latest.pressure = sample->pressure;
+	latest.environment_valid = true;
 }
 
 static void display_latest(void)
 {
-	if (latest.pressure >= FROSTBEE_PRESS_MIN_VALUE) {
+	if (latest.environment_valid) {
 		display_submit(latest);
 	}
 }

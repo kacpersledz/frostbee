@@ -160,7 +160,6 @@ static int run(struct screen *screen, int fault, int bad_opcode)
 }
 
 /* Compile the actual pre-association producer against failing ADC reads. */
-#define FROSTBEE_PRESS_MIN_VALUE 300
 #define k_mutex_lock(m, t) assert(!locked++)
 #define k_mutex_unlock(m) assert(locked-- == 1)
 static int locked, battery_error, submissions;
@@ -197,7 +196,7 @@ static void test_battery_failure(void)
 {
 	battery_error = -EIO;
 	display_startup();
-	assert(submissions == 1 && queued.temperature == 2100);
+	assert(submissions == 1 && queued.environment_valid && queued.temperature == 2100);
 	assert(queued.battery == BATTERY_UNAVAILABLE);
 	battery_error = 0;
 	display_startup();
@@ -207,22 +206,25 @@ static void test_battery_failure(void)
 	assert(queued.temperature == 2102 && queued.battery == 150);
 }
 
-int main(void)
+#include "dashboard_preview.h"
+
+int main(int argc, char **argv)
 {
 	test_battery_failure();
+	test_dashboard(argc > 1 ? argv[1] : NULL);
 	struct screen s;
-	format_screen(&s, (struct weather){-5, 9999, 1013, 151});
-	assert(!strcmp(s.lines[0], "  -0.1 *C"));
-	assert(!strcmp(s.lines[1], " 100.0 % RH"));
-	assert(!strcmp(s.lines[2], "1013 hPa"));
-	assert(!strcmp(s.lines[3], "  76 % BAT"));
+	format_screen(&s, (struct weather){-5, 9999, 1013, 151, true, false});
+	assert(!strcmp(s.temperature, "-0.1"));
+	assert(!strcmp(s.humidity, "100"));
+	assert(!strcmp(s.pressure, "1013"));
+	assert(s.charge_width == 18);
 	assert(run(&s, 0, -1) == 0);
 	assert(n == 9 && !memcmp(commands, "\x00\x61\x50\x10\x13\x04\x12\x02\x07", 9));
 	assert(used[0] == 12480 && used[1] == 12480);
 	assert(!memcmp(planes[0], planes[1], 12480));
-	/* Minus sign starts at x=82, y=27 (source 212). */
-	assert(planes[0][82 * 30 + 26] == 0x07);
-	assert(planes[0][81 * 30 + 26] == 0xff);
+	/* Top separator at x=4, y=24..25, bottom pixel first. */
+	assert(planes[0][4 * 30 + 26] == 0xfc);
+	assert(planes[0][3 * 30 + 26] == 0xff);
 	assert(run(&s, 1, -1) == -ETIMEDOUT && !n && now < 5100);
 	assert(run(&s, -1, -1) == -ETIMEDOUT && now < 10100);
 	assert(run(&s, 0, 0x12) == -EIO);
@@ -240,13 +242,13 @@ int main(void)
 	fail_arm = false;
 	assert(run(&s, 0, 2) == -EIO && commands[n - 1] == 7);
 
-	struct weather w = {2100, 5000, 1000, BATTERY_UNAVAILABLE};
+	struct weather w = {2100, 5000, 1000, BATTERY_UNAVAILABLE, true, false};
 	format_screen(&s, w);
-	assert(!strcmp(s.lines[3], "  -- % BAT"));
-	assert(!strcmp(s.lines[0], "  21.0 *C"));
+	assert(s.charge_width == BATTERY_UNAVAILABLE);
+	assert(!strcmp(s.temperature, "21.0"));
 	weather_battery(&w, 0);
 	format_screen(&s, w);
-	assert(!strcmp(s.lines[3], "   0 % BAT"));
+	assert(s.charge_width == 0);
 	weather_battery(&w, 130);
 	weather_battery(&w, BATTERY_UNAVAILABLE);
 	assert(w.battery == 130);
@@ -271,6 +273,12 @@ int main(void)
 	assert(!display_update(&state, w) && n == 9);
 	n = used[0] = used[1] = 0;
 	w.pressure++;
+	assert(!display_update(&state, w) && n == 9);
+	n = used[0] = used[1] = 0;
+	w.battery = 0;
+	assert(!display_update(&state, w) && n == 9);
+	n = used[0] = used[1] = 0;
+	w.inverted = true;
 	assert(!display_update(&state, w) && n == 9);
 	state = (struct display_state){0};
 	n = used[0] = used[1] = 0;
