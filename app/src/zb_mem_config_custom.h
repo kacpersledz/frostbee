@@ -15,6 +15,11 @@
 #define ZB_CONFIG_APPLICATION_SIMPLE
 
 #include "zb_mem_config_common.h"
+
+/* Keep SIMPLE sizing except for the APS table that limits OTA block pacing. */
+#undef ZB_CONFIG_APS_DUPS_TABLE_SIZE
+#define ZB_CONFIG_APS_DUPS_TABLE_SIZE 32U
+
 #include "zb_mem_config_context.h"
 
 #endif /* ZB_MEM_CONFIG_CUSTOM_H */
