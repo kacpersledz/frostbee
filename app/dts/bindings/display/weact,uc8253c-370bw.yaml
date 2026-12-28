@@ -1,0 +1,13 @@
+description: WeAct 3.7 inch monochrome UC8253C panel
+compatible: "weact,uc8253c-370bw"
+include: spi-device.yaml
+properties:
+  dc-gpios:
+    type: phandle-array
+    required: true
+  reset-gpios:
+    type: phandle-array
+    required: true
+  busy-gpios:
+    type: phandle-array
+    required: true

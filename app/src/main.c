@@ -45,6 +45,9 @@ extern zb_af_endpoint_desc_t zigbee_fota_client_ep;
 
 #include "zb_frostbee.h"
 #include "battery.h"
+#ifdef FROSTBEE_DISPLAY
+#include "weather_display.h"
+#endif
 
 LOG_MODULE_REGISTER(frostbee, LOG_LEVEL_INF);
 
@@ -634,6 +637,31 @@ static int battery_report(void)
 	return ret;
 }
 
+#ifdef FROSTBEE_DISPLAY
+/* Called from the Zigbee thread after committing attributes. */
+static void display_attributes(void)
+{
+	if (dev_ctx.temp_measure_value != ZB_ZCL_ATTR_TEMP_MEASUREMENT_VALUE_UNKNOWN &&
+	    dev_ctx.hum_measure_value <= 10000 && dev_ctx.pressure >= 300 &&
+	    dev_ctx.battery_percentage <= 200) {
+		display_submit((struct weather){dev_ctx.temp_measure_value,
+			dev_ctx.hum_measure_value, dev_ctx.pressure, dev_ctx.battery_percentage});
+	}
+}
+
+/* First paint must work before network association. */
+static void display_startup(void)
+{
+	struct measurement_snapshot sample;
+
+	if (read_sensor_once(&sample) == 0 &&
+	    read_battery_once(&sample.battery_voltage, &sample.battery_percentage) == 0) {
+		display_submit((struct weather){sample.temperature, sample.humidity,
+			sample.pressure, sample.battery_percentage});
+	}
+}
+#endif
+
 static void measurement_update(void)
 {
 	(void)sensor_report();
@@ -829,6 +857,9 @@ static bool button_report_begin(void)
 	k_mutex_unlock(&sensor_mutex);
 
 	send_ret = button_report_submit_frame(BUTTON_REPORT_FRAME_TEMPERATURE);
+#ifdef FROSTBEE_DISPLAY
+	display_attributes();
+#endif
 	if (send_ret != RET_OK) {
 		button_report.failed++;
 		button_report.active = false;
@@ -875,7 +906,14 @@ static void sensor_periodic(zb_bufid_t bufid)
 		return;
 	}
 	if (!ota_in_progress) {
-		(void)sensor_report();
+		int rc = sensor_report();
+#ifdef FROSTBEE_DISPLAY
+		if (!rc) {
+			display_attributes();
+		}
+#else
+		ARG_UNUSED(rc);
+#endif
 	}
 	ZB_SCHEDULE_APP_ALARM(sensor_periodic, 0,
 			      (zb_time_t)SENSOR_READ_INTERVAL_S *
@@ -889,7 +927,14 @@ static void battery_periodic(zb_bufid_t bufid)
 		return;
 	}
 	if (!ota_in_progress) {
-		(void)battery_report();
+		int rc = battery_report();
+#ifdef FROSTBEE_DISPLAY
+		if (!rc) {
+			display_attributes();
+		}
+#else
+		ARG_UNUSED(rc);
+#endif
 	}
 	ZB_SCHEDULE_APP_ALARM(battery_periodic, 0,
 			      (zb_time_t)BATTERY_READ_INTERVAL_S *
@@ -1429,6 +1474,9 @@ static void network_ready_after_signal(zb_zdo_app_signal_type_t sig)
 	} else {
 		measurement_update();
 	}
+#ifdef FROSTBEE_DISPLAY
+	display_attributes();
+#endif
 	schedule_periodic_alarms();
 }
 
@@ -1598,6 +1646,9 @@ static int initialize(void)
 
 	ZB_AF_REGISTER_DEVICE_CTX(&frostbee_ctx);
 
+#ifdef FROSTBEE_DISPLAY
+	display_startup();
+#endif
 	zigbee_enable();
 
 	LOG_INF("Zigbee enabled (%s, sensor=%us battery=%us)",
@@ -1624,6 +1675,9 @@ int main(void)
 		return ret;
 	}
 
+#ifdef FROSTBEE_DISPLAY
+	display_run();
+#endif
 	while (1) {
 		k_sleep(K_FOREVER);
 	}

@@ -19,3 +19,8 @@ target_sources(app PRIVATE src/zboss_mem_globals.c)
 if(CONFIG_LTO)
   set_source_files_properties(src/zboss_mem_globals.c PROPERTIES COMPILE_OPTIONS -fno-lto)
 endif()
+
+if(CONFIG_DT_HAS_WEACT_UC8253C_370BW_ENABLED)
+  target_sources(app PRIVATE src/uc8253c.c src/weather_display.c)
+  target_compile_definitions(app PRIVATE FROSTBEE_DISPLAY)
+endif()
