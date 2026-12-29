@@ -34,7 +34,8 @@ static zb_zcl_parsed_hdr_t header;
 #define hwinfo_get_reset_cause(p) (*(p) = RESET_SOFTWARE)
 #define hwinfo_clear_reset_cause() ((void)0)
 #define k_uptime_get() (seconds * 1000 + millis)
-#define ZB_JOINED() true
+static bool joined = true;
+#define ZB_JOINED() joined
 #define ZB_BUF_INVALID 0
 #define zb_buf_get_out() (no_buffer ? ZB_BUF_INVALID : 1)
 #define zb_buf_free(b) ((void)(b), freed++)
@@ -70,26 +71,40 @@ static int send(size_t len, unsigned cluster)
 	return fail_send ? -1 : 0;
 }
 
+#ifdef TEST_PANEL_TICK
+extern void check_scheduled_draw(struct weather w);
+static bool drive_panel;
+#endif
+
 void display_submit(struct weather w)
 {
+#ifdef TEST_PANEL_TICK
+	if (drive_panel)
+		check_scheduled_draw(w);
+#endif
 	visible = w;
 	draws++;
 }
 
 #include "cycle.h"
 
-static void reply(enum request id, unsigned size)
+static void reply_seq(enum request id, unsigned size, uint8_t seq)
 {
 	header = (zb_zcl_parsed_hdr_t){
 		.cluster_id = id == CLOCK ? 10 : 0xfc71,
 		.manuf_specific = 0xfff1, .cmd_direction = 1,
 		.is_common_command = id == CLOCK, .is_manuf_specific = id != CLOCK,
 		.cmd_id = id == CLOCK ? 1 : id == OUTSIDE ? 5 : 3,
-		.seq_number = cycle.sequence[id],
+		.seq_number = seq,
 	};
 	header.addr_data.common_data.src_endpoint = 1;
 	length = size;
 	assert(response(1));
+}
+
+static void reply(enum request id, unsigned size)
+{
+	reply_seq(id, size, cycle.sequence[id] + 2 * cycle.retry);
 }
 
 static void clock_reply(uint32_t now)
@@ -144,12 +159,17 @@ static void dashboard_reply(size_t size, uint8_t flags, uint64_t source, int dar
 	reply(OUTSIDE, size);
 }
 
-static void forecast_reply(void)
+static void forecast_payload(void)
 {
 	const uint8_t data[] = {0x10, 0x0e, 60, 0, 1, 20, 0, 0, 0};
 	memcpy(payload, data, sizeof(data));
 	for (unsigned i = 9; i < 37; i += 7)
 		memcpy(payload + i, "\xff\xff\0\0\x80\xff\xff", 7);
+}
+
+static void forecast_reply(void)
+{
+	forecast_payload();
 	reply(FORECAST, 37);
 }
 
@@ -476,8 +496,8 @@ static void test_clock(void)
 	timeout(cycle.alarm_id);
 	dashboard_reply(25, 3, 5, 0, 9);
 	forecast_reply();
-	timeout(cycle.alarm_id);
-	timeout(cycle.alarm_id);
+	for (unsigned i = 0; i < 4; i++)
+		timeout(cycle.alarm_id);
 	assert(visible.clock_enabled && !cycle.clock.valid && !minute_delay);
 	restore(saved, true);
 	assert(saved->clock_enabled);
@@ -489,7 +509,14 @@ static void test_clock(void)
 	struct retained before = *saved;
 	unsigned sent = requests[0] + requests[2] + requests[4];
 	unsigned count = draws;
+#ifdef TEST_PANEL_TICK
+	check_scheduled_draw(visible);
+	drive_panel = true;
+#endif
 	fire_minute();
+#ifdef TEST_PANEL_TICK
+	drive_panel = false;
+#endif
 	assert(visible.minute == 516 && visible.header_only && !visible.force);
 	assert(draws == count + 1 && minute_delay == 60000);
 	assert(!memcmp(&before, saved, sizeof(before)));
@@ -569,8 +596,8 @@ static void test_startup_forecast(void)
 	dashboard_cycle(&local, false);
 	clock_reply(86400 + 8 * 3600 + 5 * 60);
 	outside_reply(1);
-	timeout(cycle.alarm_id);
-	timeout(cycle.alarm_id);
+	for (unsigned i = 0; i < 4; i++)
+		timeout(cycle.alarm_id);
 	assert(!visible.forecast.points[0].minute);
 	seconds += 600;
 	dashboard_cycle(&local, false);
@@ -579,7 +606,7 @@ static void test_startup_forecast(void)
 	forecast_reply();
 	assert(visible.forecast.points[0].minute == 61);
 
-	/* An explicit empty reply is successful and keeps the hourly phase. */
+	/* Legacy replies without a configured entity keep the hourly phase. */
 	memset(&cycle, 0, sizeof(cycle));
 	cycle.sync = true;
 	restore(saved, false);
@@ -596,6 +623,358 @@ static void test_startup_forecast(void)
 	dashboard_cycle(&local, false);
 	assert(cycle.pending == BIT(OUTSIDE));
 	outside_reply(1);
+}
+
+static void empty_reply(uint32_t entity)
+{
+	memset(payload, 0, sizeof(payload));
+	for (unsigned i = 2; i < 37; i += 7)
+		memcpy(payload + i, "\xff\xff\0\0\x80\xff\xff", 7);
+	memcpy(payload + 37, &entity, 4);
+	reply(FORECAST, 45);
+}
+
+static void test_retries(void)
+{
+	struct weather local = {.environment = ENV_VALID};
+	enum { BOTH_MISSING, OUTSIDE_FIRST, FORECAST_FIRST };
+	for (unsigned mode = BOTH_MISSING; mode <= FORECAST_FIRST; mode++) {
+		memset(&cycle, 0, sizeof(cycle));
+		cycle.sync = true;
+		restore(saved, false);
+		dashboard_startup(&local);
+		dashboard_cycle(&local, false);
+		unsigned outside = requests[4], forecast = requests[2];
+		sequence = 252;
+		clock_reply(86400 + 8 * 3600);
+		for (unsigned i = 0; i < 4; i++) {
+			assert(alarm == (i ? 4000 : 2000));
+			assert(requests[4] == outside + (mode == OUTSIDE_FIRST ? 1 : i + 1));
+			assert(requests[2] == forecast + (mode == FORECAST_FIRST ? 1 : i + 1));
+			if (!i && mode == OUTSIDE_FIRST)
+				dashboard_reply(24, 1, 5, 0, 9);
+			else if (mode != OUTSIDE_FIRST && !(i == 3 && mode == FORECAST_FIRST))
+				dashboard_reply(24, 0, 5, 0, 9);
+			if (!i && mode == FORECAST_FIRST)
+				forecast_reply();
+			else if (mode != FORECAST_FIRST)
+				reply(FORECAST, 3);
+			assert(cycle.pending);
+			if (i == 3 && mode == FORECAST_FIRST) {
+				dashboard_reply(24, 2, 5, 0, 9);
+				assert(cycle.fresh == 2 && !saved->outside.received);
+			}
+			timeout(cycle.alarm_id);
+		}
+		assert(!cycle.pending && !cycle.startup);
+		if (mode == OUTSIDE_FIRST)
+			assert(cycle.fresh == 1 && !saved->humidity_received);
+	}
+}
+
+static void test_startup_replay(void)
+{
+	struct weather local = {.environment = ENV_VALID};
+	memset(&cycle, 0, sizeof(cycle));
+	cycle.sync = true;
+	restore(saved, false);
+	dashboard_startup(&local);
+	const unsigned initial = requests[2], outside = requests[4];
+	dashboard_cycle(&local, false);
+	clock_reply(86400 + 8 * 3600);
+	dashboard_reply(24, 0, 5, 0, 9);
+	empty_reply(9);
+	timeout(cycle.alarm_id);
+	forecast_reply();
+	assert(cycle.pending == BIT(OUTSIDE) && forecast_valid(&saved->forecast, utc()));
+	timeout(cycle.alarm_id);
+	assert(requests[2] == initial + 2 && requests[4] == outside + 3);
+	dashboard_reply(24, 3, 5, 0, 9);
+	assert(!cycle.pending && !alarm);
+	seconds += 600;
+	dashboard_cycle(&local, false);
+	assert(cycle.pending == BIT(OUTSIDE) && requests[2] == initial + 2);
+	dashboard_reply(24, 3, 5, 0, 9);
+}
+
+static void test_empty_forecast(void)
+{
+	struct weather local = {.environment = ENV_VALID};
+	memset(&cycle, 0, sizeof(cycle));
+	cycle.sync = true;
+	restore(saved, false);
+	dashboard_startup(&local);
+	const unsigned outside = requests[4], initial = requests[2];
+	dashboard_cycle(&local, false);
+	clock_reply(86400 + 21 * 3600 + 40 * 60);
+	empty_reply(9);
+	dashboard_reply(24, 3, 5, 0, 9);
+	const unsigned send_ms[] = {0, 2000, 6000, 10000};
+	unsigned elapsed = 0;
+	for (unsigned i = 0; i < 4; i++) {
+		if (i)
+			empty_reply(9);
+		assert(elapsed == send_ms[i] && requests[2] == initial + i + 1);
+		assert(requests[4] == outside + 1);
+		assert(cycle.pending == (i == 3 ? 0 : BIT(FORECAST)));
+		assert(!saved->forecast.received && !saved->forecast.expires);
+		if (!cycle.pending)
+			break;
+		elapsed += alarm;
+		seconds += alarm / 1000;
+		timeout(cycle.alarm_id);
+	}
+	assert(elapsed == 10000 && !alarm && !cycle.pending && !cycle.startup);
+	assert(requests[2] == initial + 4);
+	seconds += 600 - elapsed / 1000;
+	dashboard_cycle(&local, false);
+	dashboard_reply(24, 3, 5, 0, 9);
+	empty_reply(9);
+	assert(!cycle.pending && requests[2] == initial + 5);
+	seconds += 600;
+	dashboard_cycle(&local, false);
+	assert(requests[2] == initial + 5);
+	dashboard_reply(24, 3, 5, 0, 9);
+	seconds += 8 * 3600;
+	dashboard_cycle(&local, false);
+	clock_reply(2 * 86400 + 6 * 3600);
+	assert(requests[2] == initial + 6);
+	dashboard_reply(24, 3, 5, 0, 9);
+	forecast_reply();
+	seconds += 600;
+	dashboard_cycle(&local, false);
+	assert(cycle.pending == BIT(OUTSIDE) && requests[2] == initial + 6);
+	dashboard_reply(24, 3, 5, 0, 9);
+	seconds += 3000;
+	dashboard_cycle(&local, false);
+	assert(requests[2] == initial + 7);
+	empty_reply(0);
+	dashboard_reply(24, 0, 0, 0, 0);
+	seconds += 600;
+	dashboard_cycle(&local, false);
+	assert(cycle.pending == BIT(OUTSIDE) && requests[2] == initial + 7);
+	dashboard_reply(24, 0, 0, 0, 0);
+}
+
+static void start_exchange(struct weather *local, uint32_t now)
+{
+	memset(&cycle, 0, sizeof(cycle));
+	cycle.sync = true;
+	restore(saved, false);
+	dashboard_startup(local);
+	dashboard_cycle(local, false);
+	sequence = 247; /* Outside starts at 247, forecast at 254. */
+	clock_reply(now);
+}
+
+static void forecast_from(uint32_t entity, uint8_t seq)
+{
+	forecast_payload();
+	uint32_t expires = utc() + 3600;
+	memcpy(payload + 37, &entity, 4);
+	memcpy(payload + 41, &expires, 4);
+	reply_seq(FORECAST, 45, seq);
+}
+
+static void test_reconnect(void)
+{
+	struct weather local = {.environment = ENV_VALID};
+	start_exchange(&local, 86400 + 8 * 3600);
+	dashboard_reply(24, 3, 5, 0, 9);
+	uint8_t old = cycle.sequence[FORECAST];
+	unsigned sent = requests[2];
+	joined = false;
+	timeout(cycle.alarm_id);
+	assert(!cycle.pending && !cycle.forecast_due && requests[2] == sent);
+	dashboard_local(&local);
+	seconds += 600;
+	joined = true;
+	dashboard_cycle(&local, false);
+	assert(requests[2] == sent + 1);
+	forecast_from(8, old);
+	assert(saved->entity == 9 && !saved->forecast.received);
+	dashboard_reply(24, 3, 5, 0, 9);
+	forecast_from(9, cycle.sequence[FORECAST]);
+	assert(!cycle.pending && visible.forecast.points[0].minute);
+}
+
+static void test_last_empty_sensor(void)
+{
+	struct weather local = {.environment = ENV_VALID};
+	start_exchange(&local, 86400 + 8 * 3600);
+	forecast_from(9, 254);
+	for (int i = 0; i < 3; i++)
+		timeout(cycle.alarm_id);
+	// A delayed empty response must still leave the final attempt eligible.
+	memset(payload, 0, sizeof(payload));
+	payload[11] = 5;
+	payload[20] = 9;
+	reply_seq(OUTSIDE, 24, cycle.sequence[OUTSIDE] + 4);
+	assert(cycle.pending == BIT(OUTSIDE) && alarm);
+	dashboard_reply(24, 0, 5, 0, 9);
+	assert(!cycle.pending && !alarm && visible.forecast.points[0].minute);
+}
+
+static void test_hourly_cache_miss(void)
+{
+	struct weather local = {.environment = ENV_VALID};
+	start_exchange(&local, 86400 + 8 * 3600);
+	dashboard_reply(24, 3, 5, 0, 9);
+	forecast_reply();
+	unsigned initial = requests[2];
+
+	seconds += 3600;
+	dashboard_cycle(&local, false);
+	dashboard_reply(24, 3, 5, 0, 9);
+	assert(!cycle.startup && cycle.pending == BIT(FORECAST));
+	empty_reply(9);
+	assert(!cycle.pending && !alarm && requests[2] == initial + 1);
+
+	seconds += 600;
+	dashboard_cycle(&local, false);
+	assert(requests[2] == initial + 2);
+	dashboard_reply(24, 3, 5, 0, 9);
+	forecast_reply();
+	seconds += 600;
+	dashboard_cycle(&local, false);
+	assert(cycle.pending == BIT(OUTSIDE) && requests[2] == initial + 2);
+	dashboard_reply(24, 3, 5, 0, 9);
+}
+
+static void test_sequences(void)
+{
+	struct weather local = {.environment = ENV_VALID};
+	start_exchange(&local, 86400 + 8 * 3600);
+	assert(cycle.sequence[FORECAST] == 254);
+	forecast_from(9, 0); /* Future attempt after wrap. */
+	forecast_from(9, 255); /* Reserved gap. */
+	forecast_from(9, cycle.sequence[OUTSIDE]);
+	assert(!saved->entity && cycle.pending == (BIT(OUTSIDE) | BIT(FORECAST)));
+	timeout(cycle.alarm_id);
+	assert(packet[3] == 0);
+	forecast_from(9, 254); /* Delayed first attempt. */
+	assert(cycle.pending == BIT(OUTSIDE) && saved->entity == 9);
+	dashboard_reply(24, 3, 5, 0, 9);
+	forecast_from(8, 0);
+	assert(!cycle.pending && saved->entity == 9);
+
+	start_exchange(&local, 86400 + 8 * 3600);
+	dashboard_reply(24, 3, 5, 0, 9);
+	fail_send = true;
+	timeout(cycle.alarm_id);
+	fail_send = false;
+	forecast_from(9, 0);
+	assert(cycle.pending == BIT(FORECAST));
+	timeout(cycle.alarm_id);
+	forecast_from(9, 2);
+	assert(!cycle.pending && saved->forecast.received);
+
+	/* The allocator crosses 255 to 0 between request types. */
+	sequence = 249;
+	cycle.startup = true;
+	request(BIT(OUTSIDE) | BIT(FORECAST));
+	assert(cycle.sequence[FORECAST] == 0);
+	forecast_from(9, 255);
+	assert(cycle.pending & BIT(FORECAST));
+	forecast_from(9, 0);
+	assert(cycle.pending == BIT(OUTSIDE));
+	dashboard_reply(24, 3, 5, 0, 9);
+}
+
+static void test_superseded_source(void)
+{
+	struct weather local = {.environment = ENV_VALID};
+	start_exchange(&local, 86400 + 8 * 3600);
+	timeout(cycle.alarm_id);
+	dashboard_reply(24, 0, 5, 0, 0);
+	assert(cycle.pending == BIT(OUTSIDE));
+	payload[0] = 3;
+	payload[20] = 9;
+	reply_seq(OUTSIDE, 24, cycle.sequence[OUTSIDE]);
+	assert(!saved->entity && cycle.pending == BIT(OUTSIDE));
+	forecast_from(9, 254);
+	assert(!saved->forecast.received);
+	timeout(cycle.alarm_id);
+	dashboard_reply(24, 3, 5, 0, 0);
+	assert(!cycle.pending);
+
+	start_exchange(&local, 86400 + 8 * 3600);
+	timeout(cycle.alarm_id);
+	empty_reply(10);
+	forecast_from(9, 254);
+	assert(saved->entity == 10 && !saved->forecast.received);
+	dashboard_reply(24, 3, 5, 0, 10);
+	timeout(cycle.alarm_id);
+	forecast_from(10, 2);
+	assert(!cycle.pending && saved->forecast.received);
+}
+
+static void test_source_change(void)
+{
+	struct weather local = {.environment = ENV_VALID};
+	for (unsigned first = 0; first < 2; first++) {
+		start_exchange(&local, 86400 + 8 * 3600);
+		forecast_from(9, 254);
+		dashboard_reply(24, 3, 5, 0, 9);
+		assert(visible.forecast.points[0].minute);
+		dashboard_cycle(&local, true);
+		clock_reply(utc());
+		uint8_t old = cycle.sequence[FORECAST];
+		if (first)
+			forecast_from(9, old);
+		dashboard_reply(24, 3, 5, 0, 0);
+		forecast_from(9, old);
+		assert(!cycle.pending && !saved->entity && !saved->forecast.expires);
+		assert(!visible.forecast.points[0].minute);
+		seconds += 600;
+		dashboard_cycle(&local, false);
+		assert(cycle.pending == BIT(OUTSIDE));
+		dashboard_reply(24, 3, 5, 0, 10);
+		seconds += 600;
+		dashboard_cycle(&local, false);
+		assert(cycle.pending & BIT(FORECAST));
+		forecast_from(9, old);
+		assert(saved->entity == 10 && !saved->forecast.received);
+		uint8_t seq = cycle.sequence[FORECAST];
+		if (first)
+			forecast_from(10, seq);
+		dashboard_reply(24, 3, 5, 0, 11);
+		forecast_from(10, seq);
+		assert(saved->entity == 11 && !saved->forecast.received);
+		if (first) {
+			seconds += 600;
+			dashboard_cycle(&local, false);
+			assert(cycle.pending & BIT(FORECAST));
+			dashboard_reply(24, 3, 5, 0, 11);
+		} else {
+			timeout(cycle.alarm_id);
+		}
+		forecast_from(11, cycle.sequence[FORECAST] + 2 * cycle.retry);
+		assert(!cycle.pending && visible.forecast.points[0].minute);
+		seconds += 600;
+		dashboard_cycle(&local, false);
+		assert(cycle.pending == BIT(OUTSIDE));
+		dashboard_reply(24, 3, 5, 0, 11);
+	}
+}
+
+static void test_quiet_startup(void)
+{
+	struct weather local = {.environment = ENV_VALID};
+	unsigned before = requests[2];
+	start_exchange(&local, 86400 + 23 * 3600);
+	assert(cycle.pending == BIT(OUTSIDE));
+	dashboard_reply(24, 3, 5, 0, 9);
+	seconds += 600;
+	dashboard_cycle(&local, false);
+	assert(!cycle.pending && requests[2] == before);
+	seconds += 7 * 3600 - 600;
+	dashboard_cycle(&local, false);
+	clock_reply(2 * 86400 + 6 * 3600);
+	assert(requests[2] == before + 1);
+	dashboard_reply(24, 3, 5, 0, 9);
+	empty_reply(9);
+	assert(!cycle.pending && !alarm);
 }
 
 static void test_forecast_frame(const char *file)
@@ -669,8 +1048,8 @@ int main(int argc, char **argv)
 	timeout(cycle.alarm_id);
 	assert(requests[4] == 1 && requests[2] == 1);
 	outside_reply(1);
-	timeout(cycle.alarm_id);
-	timeout(cycle.alarm_id);
+	for (unsigned i = 0; i < 4; i++)
+		timeout(cycle.alarm_id);
 	assert(draws == 2 && visible.inverted && !visible.date.day);
 
 	seconds += 600;
@@ -718,4 +1097,15 @@ int main(int argc, char **argv)
 		test_forecast_frame(argv[1]);
 	test_clock();
 	test_startup_forecast();
+	test_retries();
+	test_startup_replay();
+	test_empty_forecast();
+	test_quiet_startup();
+	test_superseded_source();
+	test_source_change();
+	test_reconnect();
+	test_last_empty_sensor();
+	test_hourly_cache_miss();
+	test_sequences();
+	return 0;
 }

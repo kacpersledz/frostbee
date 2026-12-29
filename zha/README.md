@@ -8,7 +8,7 @@ configuration.
 The optional quirk below registers Frostbee as a "known" device so it shows
 with its proper name instead of a generic model string.
 
-Weather Display 1 (`FBE_WD_1`) also exposes the standard Pressure Measurement
+Weather displays (`FBE_WD_1` and `FBE_WD_2`) also expose the standard Pressure Measurement
 server (0x0403). Use native ZHA discovery for WD. The optional TH-only quirk
 does not match WD and should not be extended with its existing cluster list,
 which would omit pressure. Check the pressure entity after pairing.

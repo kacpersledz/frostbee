@@ -40,7 +40,7 @@ function timestamp(value) {
     return Number.isFinite(ms) && new Date(day).toISOString().startsWith(day) ? ms : NaN;
 }
 
-function cachePublication(cache, {topic, message}) {
+function cachePublication(cache, {topic, message}, logger) {
     const entity = /^espressbee\/forecast\/(weather\.[a-z0-9_]+)$/.exec(topic)?.[1];
     if (!entity) return;
     if (message.length === 0) {
@@ -72,7 +72,10 @@ function cachePublication(cache, {topic, message}) {
             points.set(at, {temp, rain, code});
         }
     }
-    if (points.size) cache.set(entity, {published, points});
+    if (points.size) {
+        cache.set(entity, {published, points});
+        logger.debug(`Frostbee cached ${entity} published ${data.published_at} (${points.size} points)`);
+    }
 }
 
 // Short, stable identifier for the selected entity. Zero means disabled.
@@ -130,10 +133,10 @@ export default class FrostbeeDisplay {
     }
 
     async start() {
-        this.eventBus.onMQTTMessage(this, message => cachePublication(this.forecasts, message));
+        this.eventBus.onMQTTMessage(this, message => cachePublication(this.forecasts, message, this.logger));
         this.eventBus.onDeviceMessage(this, async ({device, cluster, type, endpoint, meta, data}) => {
             if (cluster !== "espressbeeOutside" ||
-                device.definition?.model !== "FBE_WD_1" || endpoint.ID !== 1) return;
+                !["FBE_WD_1", "FBE_WD_2"].includes(device.definition?.model) || endpoint.ID !== 1) return;
             const weather = type === "commandRequestForecast";
             const dashboard = type === "commandRequestDashboard";
             if (!weather && !dashboard && type !== "commandRequestOutside") return;

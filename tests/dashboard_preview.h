@@ -95,6 +95,15 @@ static void test_content(const uint8_t *frame, const struct screen *s)
 	bool dark = s->inverted;
 	expect_sprite(frame, 10, 84, inside_title, dark);
 	expect_sprite(frame, 210, 84, outside_title, dark);
+#ifdef FROSTBEE_SSD1683
+	expect_sprite(frame, 15, 288, ago24, dark);
+	expect_sprite(frame, 371, 288, now_label, dark);
+	expect_sprite(frame, 323, 239, trend_missing, dark);
+	for (int i = 0; i < 5; i++)
+		expect_sprite(frame, 26 + i * 79, 31, hour_missing, dark);
+	if (s->stale)
+		expect_sprite(frame, 248, 234, hourglass, dark);
+#else
 	expect_sprite(frame, 221, 230, ago24, dark);
 	expect_sprite(frame, 388, 230, now_label, dark);
 	expect_sprite(frame, 153, 120, dashes, dark);
@@ -127,6 +136,7 @@ static void test_content(const uint8_t *frame, const struct screen *s)
 		expect_sprite(frame, 80, 191, percent, dark);
 	if (!strcmp(s->pressure, "1100"))
 		expect_sprite(frame, 287, 175, hpa, dark);
+#endif
 }
 
 static void test_populated(const char *dir)
@@ -177,14 +187,36 @@ static void test_populated(const char *dir)
 				assert(!memcmp(frame + x * COLUMN_BYTES, previous + x * COLUMN_BYTES,
 					       COLUMN_BYTES - 3));
 		if (w.outside_stale & 1)
-			expect_sprite(frame, 297, 112, hourglass, false);
+			expect_sprite(frame, PANEL_WIDTH == 416 ? 297 : 290, PANEL_WIDTH == 416 ? 112 : 86, hourglass, false);
 		if (w.outside_stale & 2)
-			expect_sprite(frame, 297, 147, hourglass, false);
+			expect_sprite(frame, PANEL_WIDTH == 416 ? 297 : 290, PANEL_WIDTH == 416 ? 147 : 162, hourglass, false);
 		if (i == 5)
-			expect_sprite(frame, 27, 31, hour_missing, false);
+			expect_sprite(frame, PANEL_WIDTH == 416 ? 27 : 26, 31, hour_missing, false);
 		preview(dir, names[i], frame, PANEL_HEIGHT);
 		memcpy(previous, frame, sizeof(frame));
 	}
+	w.outside.available = 0;
+	w.battery = 12;
+	w.clock_enabled = false;
+	struct screen missing;
+	format_screen(&missing, w);
+	render_strip(&missing, 0, PANEL_WIDTH, frame);
+	preview(dir, "no-outside", frame, PANEL_HEIGHT);
+#ifdef FROSTBEE_SSD1683
+	w.outside = (outside_t){-27315, 10000, 3};
+	w.outside_stale = 3;
+	w.charts.metric[OUT_TEMP].high = -2700;
+	w.charts.metric[OUT_TEMP].low = -2740;
+	for (unsigned i = 0; i < FORECAST_COUNT; i++)
+		w.forecast.points[i] = (forecast_point_t){1440, 9999, -1269, 6};
+	format_screen(&missing, w);
+	render_strip(&missing, 0, PANEL_WIDTH, frame);
+	expect_sprite(frame, 290, 86, hourglass, false);
+	for (int i = 1; i < FORECAST_COUNT; i++)
+		for (int y = 47; y < 72; y++)
+			assert(!ink(frame, 3 + i * 79 + 2, y));
+	preview(dir, "extremes", frame, PANEL_HEIGHT);
+#endif
 }
 
 static void test_dashboard(const char *dir)
@@ -227,14 +259,15 @@ static void test_dashboard(const char *dir)
 		}
 		for (int x = 0; x < PANEL_WIDTH; ++x) {
 			assert(ink(frame, x, 0) == s.inverted);
-			assert(ink(frame, x, 239) == s.inverted);
+			assert(ink(frame, x, PANEL_HEIGHT - 1) == s.inverted);
 		}
 		for (int y = 0; y < PANEL_HEIGHT; ++y) {
 			assert(ink(frame, 2, y) == s.inverted);
-			assert(ink(frame, 413, y) == s.inverted);
+			assert(ink(frame, PANEL_WIDTH - 3, y) == s.inverted);
 		}
 		assert(ink(frame, 199, 200) != s.inverted);
-		assert(ink(frame, 315, 210) == s.inverted);
+		if (PANEL_WIDTH == 416)
+			assert(ink(frame, 315, 210) == s.inverted);
 		test_content(frame, &s);
 		preview(dir, cases[i].name, frame, PANEL_HEIGHT);
 	}
@@ -242,7 +275,7 @@ static void test_dashboard(const char *dir)
 	struct strip strip = {0, PANEL_WIDTH, frame};
 	static const int pixels[] = {26, 40, 51, 37, 28, 32, 42, 52, 35, 43, 40, 39, 42, 41, 42, 42};
 	for (int i = 0; i < 16; i++) {
-		int x = 14 + 52 * (i % 8), y = 10 + 44 * (i / 8);
+		int x = 14 + (PANEL_WIDTH / 8) * (i % 8), y = 10 + 44 * (i / 8);
 		weather_icon(&strip, x, y, i);
 		int count = 0;
 		for (int j = 0; j < 24; ++j)
@@ -251,10 +284,10 @@ static void test_dashboard(const char *dir)
 		assert(count == 4 * pixels[i]);
 	}
 	/* The moon opens to the upper right, with a continuous lower arc. */
-	assert(ink(frame, 118 + 4, 10 + 8));
-	assert(!ink(frame, 118 + 16, 10 + 8));
+	assert(ink(frame, 14 + PANEL_WIDTH / 4 + 4, 10 + 8));
+	assert(!ink(frame, 14 + PANEL_WIDTH / 4 + 16, 10 + 8));
 	for (int x = 6; x < 24; ++x)
-		assert(ink(frame, 118 + x, 10 + 14));
+		assert(ink(frame, 14 + PANEL_WIDTH / 4 + x, 10 + 14));
 	preview(dir, "icons", frame, 88);
 	test_populated(dir);
 

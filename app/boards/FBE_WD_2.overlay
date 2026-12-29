@@ -1,0 +1,6 @@
+#include "weather.dtsi"
+
+&epaper {
+	compatible = "solomon,ssd1683-bwr";
+	busy-gpios = <&gpio0 2 (GPIO_ACTIVE_HIGH | GPIO_PULL_DOWN)>;
+};

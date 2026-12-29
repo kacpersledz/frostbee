@@ -3,7 +3,7 @@
 #define DT_NODE_EXISTS(x) 1
 #define IS_ENABLED(x) ENABLED_##x
 #define ENABLED_CONFIG_ZIGBEE_FOTA 1
-#define ENABLED_CONFIG_BME280 (CONFIG_ZIGBEE_FOTA_IMAGE_TYPE == 2)
+#define ENABLED_CONFIG_BME280 (CONFIG_ZIGBEE_FOTA_IMAGE_TYPE != 1)
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -146,7 +146,7 @@ static void reject(int expected_writes)
 	assert(resets == 1 && writes == expected_writes && !running_image_confirmed);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
 #ifdef FROSTBEE_DISPLAY
 	const int first = SENSOR_READY;
@@ -238,8 +238,11 @@ int main(void)
 	assert(read_sensor_once(&sample) == -ERANGE);
 #endif
 	zb_zcl_ota_upgrade_value_param_t *ota = &mock_cb.cb_param.ota_value_param;
+	assert(argc == 2);
+	unsigned other_type = argv[1][0] - '0';
+	assert(other_type != CONFIG_ZIGBEE_FOTA_IMAGE_TYPE);
 	ota->upgrade.start.manufacturer = 0x1234;
-	ota->upgrade.start.image_type = 3 - CONFIG_ZIGBEE_FOTA_IMAGE_TYPE;
+	ota->upgrade.start.image_type = other_type;
 	ota->upgrade_status = ZB_ZCL_OTA_UPGRADE_STATUS_START;
 	ota_callback(0);
 	assert(ota->upgrade_status == ZB_ZCL_OTA_UPGRADE_STATUS_ABORT && accepted == 1);
@@ -253,7 +256,7 @@ int main(void)
 	ota->upgrade_status = ZB_ZCL_OTA_UPGRADE_STATUS_RECEIVE;
 	ota->upgrade.receive.file_offset = 12;
 	ota->upgrade.receive.data_length = 1;
-	ota->upgrade.receive.block_data[0] = 3 - CONFIG_ZIGBEE_FOTA_IMAGE_TYPE;
+	ota->upgrade.receive.block_data[0] = other_type;
 	ota_callback(0);
 	assert(ota->upgrade_status == ZB_ZCL_OTA_UPGRADE_STATUS_ABORT && accepted == 2);
 #ifdef FROSTBEE_DISPLAY

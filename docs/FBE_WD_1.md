@@ -191,6 +191,20 @@ offsets. The extension rejects publications two hours old or more than one
 minute in the future. The five columns start at the next whole local hour
 and advance by two elapsed hours. Missing points retain their position.
 
+After a Zigbee2MQTT restart, check debug logs for `Frostbee cached` and
+the original publication time. The extension listens before subscribing.
+The extension answers immediately from the cache, even while subscribing.
+Until retained data arrives, a configured entity without a cached forecast
+returns `ttl: 0`. This lets the display retry on the next active ten-minute
+cycle if a regular hourly request arrives before replay. External sensor readings come from Zigbee2MQTT device
+state, independently of forecast replay.
+
+MQTT.js restores accepted subscriptions on reconnect. If the broker
+denies the subscription, look for `Forecast subscription failed`, correct
+the broker permissions and restart the extension or Zigbee2MQTT. A denied
+filter is removed from automatic resubscription. The optional broker test
+in [tests/mqtt.mjs](../tests/mqtt.mjs) includes standalone run commands.
+
 With Zigbee2MQTT debug logging enabled, press the application button.
 Look for `commandRequestForecast` and the matching `forecast` response.
 An empty row with `ttl: 0` means the entity is disabled, missing, expired
@@ -210,8 +224,15 @@ clock setting for legacy replies and unknown values. Forecast requests
 retain their source tracking byte. Forecast replies add the entity ID and an
 absolute Zigbee UTC expiry to the legacy 37-byte payload. All integers
 are little-endian. The firmware also accepts the legacy 19, 20, 23 and
-24-byte dashboard and 37-byte forecast formats. Each unanswered request can
+24-byte dashboard and 37-byte forecast formats. Time, manual and regular requests
 retry once after two seconds, with a six-second exchange deadline.
+At startup, each source gets up to four transmissions in total. The initial
+send is at 0 seconds and the retry counter tracks three retransmissions
+at 2, 6 and 10 seconds. The exchange ends at 14 seconds or when both
+sources finish. Each source stops independently.
+An empty reply stays pending only while a retry or a newer reply is possible.
+Either valid measurement completes the request. Temperature and humidity
+keep independent timestamps and only fresh values enter history.
 
 The row expires at the earlier of the first target hour and two hours
 after publication. A timeout preserves an unexpired row. A valid empty
@@ -219,7 +240,13 @@ reply or a changed source clears it. Regular requests follow the local
 hour on existing sampling cycles. A button refresh leaves that phase intact.
 The first screen can precede Time synchronization and the first forecast
 reply. A missed startup exchange with no usable row retries on the next
-regular cycle. A valid empty reply keeps the normal hourly schedule.
+regular cycle. At startup, a configured entity returning `ttl: 0` stays
+pending for the remaining attempts because retained delivery may follow
+the subscription acknowledgement. After the deadline, or on an empty
+reply outside startup, the next active ten-minute sample requests it
+again until a valid row arrives or the source is disabled. This uses the same
+request as an hourly or morning refresh and adds no timer. Legacy replies
+without a known entity keep the hourly schedule.
 
 ### Retained RAM
 
@@ -303,14 +330,21 @@ top-side solder clearance and continuity on your particular clone before power-u
 
 | WeAct | Board label | U1 pin | nRF52840 | Function |
 |---|---|---:|---|---|
-| DIN / SDA | 011 | 10 | P0.11 | SPIM2 MOSI |
-| CLK / SCL | 006 | 1 | P0.06 | SPIM2 SCK |
-| CS | 104 | 11 | P1.04 | Active low |
-| D/C | 106 | 12 | P1.06 | High for data |
-| RES | 113 | 21 | P1.13 | Active low |
-| BUSY | 115 | 20 | P1.15 | Active low input with pull-up |
+| DIN / SDA | 006 | 1 | P0.06 | SPIM2 MOSI |
+| CLK / SCL | 008 | 2 | P0.08 | SPIM2 SCK |
+| CS | 011 | 10 | P0.11 | Active low |
+| D/C | 104 | 11 | P1.04 | High for data |
+| RES | 106 | 12 | P1.06 | Active low |
+| BUSY | 002 | 19 | P0.02 | Active low input with pull-up |
 | VCC | VCC | | | Regulated 3.3 V, verify during refresh |
 | GND | GND | | | Common ground |
+
+Both WD models use this pinout. Route DIN and CLK together on U1 pins 1–2
+and CS, D/C and RES in order on pins 10–12 of the same header. Ground,
+the inherited UART pins and sensor I²C separate the groups. Route BUSY
+to pin 19 on the opposite header. This keeps the 4 MHz lines together
+and leaves the longer trace for a slow input. Rewire older harnesses
+before applying power with this firmware.
 
 Use four-wire SPI, mode 0, MSB first, 4 MHz. No MISO. The clock and data
 use pins without the symbol's low-frequency restriction. The common overlay

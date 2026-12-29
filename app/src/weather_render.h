@@ -130,24 +130,6 @@ static void sprite(struct strip *f, int x, int y, sprite_t s)
 	}
 }
 
-/* Landscape coordinates for the 416 x 240 panel. */
-static void layout(struct strip *f)
-{
-	bar(f, 4, 24, 408, 2);
-	bar(f, 4, 82, 408, 2);
-	bar(f, 199, 88, 2, 148);
-	bar(f, 4, 163, 191, 2);
-	bar(f, 205, 135, 207, 1);
-	bar(f, 205, 170, 207, 1);
-	sprite(f, 10, 84, inside_title);
-	sprite(f, 210, 84, outside_title);
-	sprite(f, 6, 115, inside_temp);
-	sprite(f, 4, 185, inside_rh);
-	sprite(f, 207, 107, outside_temp);
-	sprite(f, 206, 142, outside_rh);
-	sprite(f, 205, 172, gauge);
-}
-
 /* Each row is 12 pixels wide, bit 11 on the left. */
 static void weather_icon(struct strip *f, int x, int y, unsigned code)
 {
@@ -295,9 +277,10 @@ static void forecast_temperature(char *s, size_t n, int16_t tenths)
 
 static void forecast_strip(struct strip *f, const forecast_t *forecast)
 {
+	const int cell = (PANEL_WIDTH - 5) / FORECAST_COUNT;
 	for (int i = 0; i < 5; i++) {
-		int x = 3 + 82 * i;
-		if (x >= f->right || x + 82 <= f->left)
+		int x = 3 + cell * i;
+		if (x >= f->right || x + cell <= f->left)
 			continue;
 		if (i)
 			bar(f, x, 34, 2, 40);
@@ -306,14 +289,14 @@ static void forecast_strip(struct strip *f, const forecast_t *forecast)
 			unsigned minute = point->minute - 1;
 			char hour[12], temp[12], rain[12];
 			snprintf(hour, sizeof(hour), "%02u:%02u", minute / 60, minute % 60);
-			text(f, x + (82 - text(NULL, 0, 0, hour, 1)) / 2, 31, hour, 1);
+			text(f, x + (cell - text(NULL, 0, 0, hour, 1)) / 2, 31, hour, 1);
 			forecast_temperature(temp, sizeof(temp), point->temperature);
 			format_rain(rain, sizeof(rain), point->rain);
 			int widest = text(NULL, 0, 0, temp, 1);
 			int rain_width = text(NULL, 0, 0, rain, 1) + 14;
 			if (rain_width > widest)
 				widest = rain_width;
-			int start = x + 78 - widest;
+			int start = x + cell - (PANEL_WIDTH == 400 ? 3 : 4) - widest;
 			if (start > x + 34)
 				start = x + 34;
 			weather_icon(f, start - 26, 47, point->condition);
@@ -327,7 +310,7 @@ static void forecast_strip(struct strip *f, const forecast_t *forecast)
 			}
 			continue;
 		}
-		sprite(f, x + (82 - hour_missing.w) / 2, 31, hour_missing);
+		sprite(f, x + (cell - hour_missing.w) / 2, 31, hour_missing);
 		weather_icon(f, x + 5, 47, 0);
 		sprite(f, x + 34, 48, temp_missing);
 		sprite(f, x + 34, 65, dashes);
@@ -439,7 +422,7 @@ static void header(struct strip *f, const struct screen *s)
 		return;
 	}
 	/* Reserve the same space for the clock and OTA indicator. */
-	const int left = 88, right = 370;
+	const int left = 88, right = PANEL_WIDTH - 46;
 	if (s->date[0]) {
 		int scale = 2;
 		int width = text(NULL, 0, 0, s->date, scale);
@@ -453,7 +436,8 @@ static void header(struct strip *f, const struct screen *s)
 	}
 }
 
-/* Only the top three banks can change on a preserved-frame update. */
+#if PANEL_PARTIAL
+/* Only the top 24 rows can change on a preserved-frame update. */
 static void render_header(const void *context, unsigned x, unsigned count, uint8_t *out)
 {
 	const struct screen *s = context;
@@ -465,14 +449,51 @@ static void render_header(const void *context, unsigned x, unsigned count, uint8
 		for (unsigned i = 0; i < count * COLUMN_BYTES; i++)
 			out[i] = ~out[i];
 }
+#endif
 
-static void render_strip(const void *context, unsigned x, unsigned count, uint8_t *out)
+#ifdef FROSTBEE_SSD1683
+static void measurement_column(struct strip *f, int x, sprite_t title,
+                               const char *temperature, const char *humidity, unsigned stale)
 {
-	const struct screen *s = context;
-	struct strip strip = {x, x + count, out};
-	struct strip *f = &strip;
-	memset(out, 0xff, count * COLUMN_BYTES);
-	layout(f);
+	sprite(f, x + 10, 84, title);
+	sprite(f, x + 6, 112, inside_temp);
+	sprite(f, x + 4, 176, inside_rh);
+	number(f, x + 31, 113, 69, 32, temperature, celsius);
+	number(f, x + 31, 177, 69, 32, humidity, percent);
+	bar(f, x + 4, 158, 191, 2);
+	if (stale & OUTSIDE_TEMPERATURE)
+		sprite(f, x + 90, 86, hourglass);
+	if (stale & OUTSIDE_HUMIDITY)
+		sprite(f, x + 90, 162, hourglass);
+}
+
+static void measurements(struct strip *f, const struct screen *s)
+{
+	bar(f, 199, 88, 2, 135);
+	bar(f, 4, 226, 392, 2);
+	measurement_column(f, 0, inside_title, s->temperature, s->humidity,
+			   s->stale ? OUTSIDE_TEMPERATURE | OUTSIDE_HUMIDITY : 0);
+	measurement_column(f, 200, outside_title, s->outside_temp, s->outside_rh, s->outside_stale);
+	sprite(f, 5, 230, gauge);
+	text(f, 34, 233, "Ciśnienie", 2);
+	number(f, 158, 231, 84, 18, s->pressure, hpa);
+	if (s->stale)
+		sprite(f, 248, 234, hourglass);
+}
+#else
+static void measurements(struct strip *f, const struct screen *s)
+{
+	bar(f, 199, 88, 2, 148);
+	bar(f, 4, 163, 191, 2);
+	bar(f, 205, 135, 207, 1);
+	bar(f, 205, 170, 207, 1);
+	sprite(f, 10, 84, inside_title);
+	sprite(f, 210, 84, outside_title);
+	sprite(f, 6, 115, inside_temp);
+	sprite(f, 4, 185, inside_rh);
+	sprite(f, 207, 107, outside_temp);
+	sprite(f, 206, 142, outside_rh);
+	sprite(f, 205, 172, gauge);
 	if (s->stale) {
 		sprite(f, 94, 86, hourglass);
 		sprite(f, 321, 177, hourglass);
@@ -481,26 +502,39 @@ static void render_strip(const void *context, unsigned x, unsigned count, uint8_
 		sprite(f, 297, 112, hourglass);
 	if (s->outside_stale & OUTSIDE_HUMIDITY)
 		sprite(f, 297, 147, hourglass);
-	header(f, s);
-	sprite(f, 376, 4, battery_icon);
-	if (s->charge_width == BATTERY_UNAVAILABLE)
-		sprite(f, 393, 8, unknown_charge);
-	else
-		bar(f, 408 - s->charge_width, 8, s->charge_width, 7);
-	forecast_strip(f, &s->forecast);
 	number(f, 31, 116, 69, 32, s->temperature, celsius);
 	number(f, 31, 186, 69, 32, s->humidity, percent);
 	number(f, 228, 105, 69, 26, s->outside_temp, small_celsius);
 	number(f, 228, 140, 69, 26, s->outside_rh, small_percent);
 	number(f, 233, 174, 84, 18, s->pressure, hpa);
+}
+#endif
+
+static void render_strip(const void *context, unsigned x, unsigned count, uint8_t *out)
+{
+	const struct screen *s = context;
+	struct strip strip = {x, x + count, out};
+	struct strip *f = &strip;
+	memset(out, 0xff, count * COLUMN_BYTES);
+	bar(f, 4, 24, PANEL_WIDTH - 8, 2);
+	bar(f, 4, 82, PANEL_WIDTH - 8, 2);
+	measurements(f, s);
+	header(f, s);
+	sprite(f, PANEL_WIDTH - 40, 4, battery_icon);
+	if (s->charge_width == BATTERY_UNAVAILABLE)
+		sprite(f, PANEL_WIDTH - 23, 8, unknown_charge);
+	else
+		bar(f, PANEL_WIDTH - 8 - s->charge_width, 8, s->charge_width, 7);
+	forecast_strip(f, &s->forecast);
+	const int trend_y = PANEL_HEIGHT - 61;
 	int change = s->charts.pressure_change;
 	if (change == INT16_MIN || !s->charts.metric[PRESSURE].high) {
-		sprite(f, 412 - trend_missing.w, 179, trend_missing);
+		sprite(f, PANEL_WIDTH - 4 - trend_missing.w, trend_y, trend_missing);
 	} else {
 		char trend[24];
 		snprintf(trend, sizeof(trend), "%c%d.%d hPa/24h",
 			 change < 0 ? '-' : '+', abs(change) / 10, abs(change) % 10);
-		text(f, 412 - text(NULL, 0, 0, trend, 1), 179, trend, 1);
+		text(f, PANEL_WIDTH - 4 - text(NULL, 0, 0, trend, 1), trend_y, trend, 1);
 	}
 	for (int i = 0; i < METRICS; i++)
 		chart_draw(f, &s->charts.metric[i], i);
@@ -515,7 +549,9 @@ static void render_strip(const void *context, unsigned x, unsigned count, uint8_
 struct display_state {
 	struct screen visible;
 	bool valid;
+#if PANEL_PARTIAL
 	uint16_t partial_count;
+#endif
 };
 
 static int display_update(struct display_state *state, struct weather values)
@@ -532,8 +568,12 @@ static int display_update(struct display_state *state, struct weather values)
 		format_screen(&next, values);
 	}
 	if (!values.force && state->valid && !memcmp(&next, &state->visible, sizeof(next))) {
+#if defined(FROSTBEE_SSD1683) && defined(CONFIG_LOG)
+		LOG_INF("WD2 unchanged minute=%u", values.minute);
+#endif
 		return 0;
 	}
+#if PANEL_PARTIAL
 	bool partial = state->valid && state->visible.inverted == next.inverted &&
 		       (!values.limit || state->partial_count < values.limit);
 	bool preserved = values.ota || values.header_only;
@@ -542,20 +582,28 @@ static int display_update(struct display_state *state, struct weather values)
 			  !strcmp(next.date, state->visible.date);
 	int rc = panel_refresh(render_strip, &next, partial ? &state->visible : NULL,
 			       preserved ? render_header : NULL,
-			       clock_only ? 88 : preserved ? 376 : PANEL_WIDTH);
+			       clock_only ? 88 : preserved ? PANEL_WIDTH - 40 : PANEL_WIDTH);
 	if (partial && rc < 0) {
 		partial = false;
 		rc = panel_refresh(render_strip, &next, NULL, NULL, PANEL_WIDTH);
 	}
+#else
+#ifdef CONFIG_LOG
+	LOG_INF("WD2 minute=%u header=%d fast full", values.minute, values.header_only);
+#endif
+	int rc = panel_refresh(render_strip, &next, NULL, NULL, PANEL_WIDTH);
+#endif
 
 	/* Even a shutdown failure can leave a different image on the glass. */
 	state->valid = rc == 0;
 	if (state->valid) {
 		state->visible = next;
+#if PANEL_PARTIAL
 		if (!partial)
 			state->partial_count = 0;
 		else if (state->partial_count < UINT16_MAX)
 			state->partial_count++;
+#endif
 	}
 	return rc;
 }

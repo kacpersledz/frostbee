@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
-#include "weather_render.h"
 
 LOG_MODULE_REGISTER(weather_display, LOG_LEVEL_INF);
+#include "weather_render.h"
+
 K_MSGQ_DEFINE(readings, sizeof(struct weather), 1, 1);
 
 void display_submit(struct weather values)

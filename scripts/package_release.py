@@ -1,4 +1,4 @@
-"""Stage both verified PROD builds and a tag-specific Zigbee2MQTT index."""
+"""Stage all verified PROD builds and a tag-specific Zigbee2MQTT index."""
 import json
 import re
 import shutil
@@ -15,7 +15,7 @@ def package(root, repository, tag):
     assets = root / "release"
     assets.mkdir()
     entries = []
-    for model, image_type in (("FBE_TH_1", 1), ("FBE_WD_1", 2)):
+    for model, image_type in (("FBE_TH_1", 1), ("FBE_WD_1", 2), ("FBE_WD_2", 3)):
         build = root / f"build-{model}"
         ota, = build.glob("*.zigbee")
         magic, manufacturer, kind, version = struct.unpack_from("<I6xHHI", ota.read_bytes())

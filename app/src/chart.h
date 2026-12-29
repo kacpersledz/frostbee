@@ -19,11 +19,19 @@ typedef struct {
 } plot_t;
 
 static const plot_t plots[METRICS] = {
+#ifdef FROSTBEE_SSD1683
+    [IN_TEMP] = {126, 92, 69, 61, 20},
+    [IN_RH] = {126, 165, 69, 57, 100},
+    [OUT_TEMP] = {326, 92, 69, 61, 20},
+    [OUT_RH] = {326, 165, 69, 57, 100},
+    [PRESSURE] = {26, 254, 358, 30, 40},
+#else
     [IN_TEMP] = {126, 92, 69, 65, 20},
     [IN_RH] = {126, 170, 69, 62, 100},
     [OUT_TEMP] = {325, 90, 87, 41, 20},
     [OUT_RH] = {325, 139, 87, 28, 100},
     [PRESSURE] = {232, 196, 169, 30, 40},
+#endif
 };
 
 static inline void chart_scale(chart_t *c, const measurements_t *h, int metric)

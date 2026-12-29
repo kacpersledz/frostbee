@@ -19,7 +19,8 @@ static struct {
 	uint8_t pending, sequence[REQUEST_COUNT], alarm_id;
 	uint8_t minute_id;
 	bool minute_armed, ota, source_known;
-	bool retry, manual, sync, active, morning, startup, was_active;
+	uint8_t retry, outstanding[REQUEST_COUNT];
+	bool forecast_retry, manual, sync, active, morning, startup, was_active;
 	uint8_t fresh;
 } cycle = {.period = -1, .sync = true};
 
@@ -139,9 +140,9 @@ static void finish(void)
 
 	if (cycle.pending & BIT(OUTSIDE))
 		saved->outside.stale = saved->outside.value.available;
-	/* A missed startup exchange gets another chance on the next regular cycle.
-	 * An explicit empty reply still follows the normal hourly schedule. */
-	if (cycle.startup && (cycle.pending & BIT(FORECAST)) && !forecast_valid(&saved->forecast, now))
+	/* A missed startup exchange gets another chance on the next regular cycle. */
+	if (cycle.startup && (cycle.pending & BIT(FORECAST)) && !cycle.forecast_retry &&
+	    !forecast_valid(&saved->forecast, now))
 		cycle.forecast_due = 0;
 	expire_data(saved, now);
 	outside_t out = saved->outside.value;
@@ -170,7 +171,7 @@ static void send_request(enum request id)
 	zb_bufid_t buf = zb_buf_get_out();
 	zb_addr_u dest = {.addr_short = 0};
 	uint16_t cluster = id == CLOCK ? 0x000a : 0xfc71;
-	uint8_t seq = cycle.sequence[id] + (cycle.retry ? 2 : 0);
+	uint8_t seq = cycle.sequence[id] + 2 * cycle.retry;
 
 	if (buf == ZB_BUF_INVALID)
 		return;
@@ -196,6 +197,8 @@ static void send_request(enum request id)
 	if (zb_zcl_finish_and_send_packet(buf, p, &dest, ZB_APS_ADDR_MODE_16_ENDP_PRESENT,
 					  1, 1, ZB_AF_HA_PROFILE_ID, cluster, sent) != RET_OK)
 		zb_buf_free(buf);
+	else
+		cycle.outstanding[id] |= BIT(cycle.retry);
 }
 
 static void timeout(zb_uint8_t token);
@@ -211,12 +214,18 @@ static void advance(void)
 	}
 }
 
+/* Four startup transmissions including the initial send. retry counts only resends. */
+static unsigned retry_limit(void)
+{
+	return cycle.startup && !cycle.manual && !(cycle.pending & BIT(CLOCK)) ? 3 : 1;
+}
+
 static void timeout(zb_uint8_t token)
 {
 	if (!cycle.pending || token != cycle.alarm_id)
 		return;
-	if (!cycle.retry && ZB_JOINED()) {
-		cycle.retry = true;
+	if (cycle.retry < retry_limit() && ZB_JOINED()) {
+		cycle.retry++;
 		for (int i = 0; i < REQUEST_COUNT; i++)
 			if (cycle.pending & BIT(i))
 				send_request(i);
@@ -230,13 +239,14 @@ static void request(uint8_t mask)
 {
 	cycle.pending = mask;
 	cycle.source_known = false;
-	cycle.retry = false;
+	cycle.retry = 0;
 	for (int i = 0; i < REQUEST_COUNT; i++) {
 		if (mask & BIT(i)) {
+			cycle.outstanding[i] = 0;
 			cycle.sequence[i] = ZB_ZCL_GET_SEQ_NUM();
-			/* Reserve the retry TSN too. */
-			(void)ZB_ZCL_GET_SEQ_NUM();
-			(void)ZB_ZCL_GET_SEQ_NUM();
+			/* Reserve every other TSN as before, including across wrap. */
+			for (unsigned j = 0; j < 2 * retry_limit(); j++)
+				(void)ZB_ZCL_GET_SEQ_NUM();
 			send_request(i);
 		}
 	}
@@ -263,7 +273,7 @@ static void sources(void)
 	uint8_t mask = BIT(OUTSIDE);
 	/* Keep the regular phase independent of button requests and empty rows. */
 	bool due = now >= cycle.forecast_due || (saved->forecast.expires && now >= saved->forecast.expires);
-	if (cycle.manual || (cycle.active && (cycle.morning || due))) {
+	if (cycle.manual || (cycle.active && (cycle.morning || due || cycle.forecast_retry))) {
 		mask |= BIT(FORECAST);
 		if (!cycle.manual && now)
 			cycle.forecast_due = now + 3600 - local_seconds(&cycle.clock, uptime()) % 3600;
@@ -354,10 +364,13 @@ static zb_uint8_t response(zb_bufid_t buf)
 	else
 		return ZB_FALSE;
 
-	uint8_t seq = cycle.sequence[id];
-	if (!(cycle.pending & BIT(id)) ||
-	    (seq != h->seq_number && (!cycle.retry || (uint8_t)(seq + 2) != h->seq_number)))
+	uint8_t delta = h->seq_number - cycle.sequence[id];
+	if (!(cycle.pending & BIT(id)) || (delta & 1) || delta > 2 * cycle.retry ||
+	    !(cycle.outstanding[id] & BIT(delta / 2)))
 		goto consumed;
+	/* Once a reply supplies source information, older attempts must not
+	 * undo it while this request remains pending for missing values. */
+	uint8_t newer = cycle.outstanding[id] & ~(BIT(delta / 2 + 1) - 1);
 	if (id == CLOCK) {
 		if (!date_initialize(&cycle.clock, p, len, uptime()))
 			goto consumed;
@@ -373,11 +386,20 @@ static zb_uint8_t response(zb_bufid_t buf)
 		uint32_t old_entity = saved->entity;
 		if (!decode_dashboard(saved, p, len, utc(), &fresh))
 			goto consumed;
+		cycle.outstanding[id] = newer;
 		cycle.fresh = fresh;
 		cycle.source_known = len >= 23;
+		if (cycle.source_known && !saved->entity) {
+			cycle.forecast_retry = false;
+			cycle.pending &= ~BIT(FORECAST);
+		}
 		if (old_entity != saved->entity && !(cycle.pending & BIT(FORECAST)) && saved->entity)
 			cycle.forecast_due = 0;
 		seal(saved);
+		/* Settings are usable even while a configured sensor has no data. */
+		if (cycle.startup && !cycle.manual && saved->settings.source && !fresh &&
+		    (newer || cycle.retry < retry_limit()))
+			goto consumed;
 	} else {
 		struct forecast_cache row;
 		uint32_t now = utc();
@@ -387,7 +409,7 @@ static zb_uint8_t response(zb_bufid_t buf)
 			uint32_t entity = little32(p + 37);
 			uint32_t expires = little32(p + 41);
 			if (cycle.source_known && entity != saved->entity) {
-				cycle.forecast_due = 0;
+				cycle.forecast_retry = true;
 				goto consumed;
 			}
 			if (row.expires != now) {
@@ -399,8 +421,15 @@ static zb_uint8_t response(zb_bufid_t buf)
 			}
 			saved->entity = entity;
 		}
-		saved->forecast = row;
+		cycle.outstanding[id] = newer;
+		cycle.forecast_retry = row.expires == now && saved->entity;
+		saved->forecast = row.expires == now ? (struct forecast_cache){0} : row;
 		seal(saved);
+		/* Retained MQTT replay may still be in progress at startup.
+		 * Otherwise the next active sample owns the retry. */
+		if (cycle.startup && !cycle.manual && cycle.forecast_retry &&
+		    (newer || cycle.retry < retry_limit()))
+			goto consumed;
 	}
 	cycle.pending &= ~BIT(id);
 	if (!cycle.pending) {

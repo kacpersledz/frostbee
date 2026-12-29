@@ -3,7 +3,7 @@
  *
  * Application endpoint:
  * - Basic, Identify, Power Config, Temp Measurement, Humidity server clusters
- * - Pressure Measurement server on FBE_WD_1
+ * - Pressure Measurement server on weather displays
  * - Identify client cluster
  *
  * SPDX-License-Identifier: MIT
@@ -15,7 +15,11 @@
 #define FROSTBEE_ENDPOINT          1
 #ifdef CONFIG_BME280
 #include <zcl/zb_zcl_pressure_measurement.h>
+#ifdef FROSTBEE_SSD1683
+#define FROSTBEE_MODEL "FBE_WD_2"
+#else
 #define FROSTBEE_MODEL "FBE_WD_1"
+#endif
 #define FROSTBEE_IN_CLUSTER_NUM 6
 #define PRESSURE_ID ZB_ZCL_CLUSTER_ID_PRESSURE_MEASUREMENT,
 #define PRESSURE_CLUSTER \
