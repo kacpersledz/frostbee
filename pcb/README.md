@@ -1,7 +1,10 @@
 # Frostbee PCBs
 
 Both boards use a SuperMini nRF52840 and front copper (F.Cu) for routing.
-Open the project file in KiCad 10 to edit the schematic and PCB layout.
+Open either project in KiCad 10 with the standard symbol and footprint libraries.
+Keep the `pcb/` directory together. Each project loads the shared
+[Frostbee symbols](Frostbee.kicad_sym) and its own `Frostbee.pretty` footprints
+through project library tables. No third-party installation is required.
 
 | Board | Project | Schematic | PCB layout |
 |---|---|---|---|
@@ -11,18 +14,13 @@ Open the project file in KiCad 10 to edit the schematic and PCB layout.
 ## FBE_TH_1
 
 The [FBE_TH_1](../docs/FBE_TH_1.md) single-layer board connects the SuperMini
-to an SHT40 temperature and humidity sensor. The SuperMini footprint is embedded
-in the layout. Editing or reassigning it may require the upstream library
-registered as `supermini-nrf52840-kicad-main`.
+to an SHT40 temperature and humidity sensor.
 
 ## FBE_WD
 
 [FBE_WD_1](../docs/FBE_WD_1.md) and [FBE_WD_2](../docs/FBE_WD_2.md) share
 a 46 × 25 mm carrier and the same pin assignments for the BME280 breakout,
 external button and e-paper display. The ground pour is on F.Cu.
-
-Keep [Frostbee.pretty](fbe_wd/Frostbee.pretty) and [fp-lib-table](fbe_wd/fp-lib-table)
-beside the WD project so KiCad can find the custom footprints.
 
 ### Assembly
 
@@ -40,7 +38,13 @@ The U1 footprint intentionally omits unused header positions. Check the
 [display wiring](../docs/FBE_WD_1.md#weact-37-inch-bw-bench-wiring)
 and the battery connector polarity before assembly.
 
-## Third-party license (MIT)
+## Third-party libraries
+
+The `nice_nano` symbol comes from [marbastlib](https://github.com/ebastler/marbastlib)
+([CERN-OHL-P-2.0](LICENSE-marbastlib.txt)). On 2026-12-29, Frostbee adapted the embedded symbol
+by clearing its upstream default footprint. Each board assigns its own footprint.
+
+### SuperMini footprints (MIT)
 
 Both SuperMini footprints are based on
 [BlueDrink9/supermini-nrf52840-kicad](https://github.com/BlueDrink9/supermini-nrf52840-kicad).

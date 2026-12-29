@@ -3,7 +3,7 @@
 	(generator "pcbnew")
 	(generator_version "10.0")
 	(layer "F.Cu")
-	(property "Reference" "U1"
+	(property "Reference" "REF**"
 		(at 7.62 -1.75 0)
 		(layer "F.Fab")
 		(hide yes)
@@ -49,8 +49,6 @@
 			)
 		)
 	)
-	(sheetname "/")
-	(sheetfile "frostbee_v1.kicad_sch")
 	(attr through_hole exclude_from_bom)
 	(duplicate_pad_numbers_are_jumpers no)
 	(fp_line

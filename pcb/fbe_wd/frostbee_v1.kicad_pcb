@@ -523,7 +523,7 @@
 		)
 		(embedded_fonts no)
 	)
-	(footprint "Frostbee:R_7.62_A"
+	(footprint "Frostbee:R_7.62"
 		(layer "F.Cu")
 		(uuid "2727efb4-7558-4129-bf7a-a13f4392d5df")
 		(at 153.5 142.3 90)
@@ -897,12 +897,12 @@
 		)
 		(embedded_fonts no)
 	)
-	(footprint "Frostbee:R_7.62_B"
+	(footprint "Frostbee:R_7.62"
 		(layer "F.Cu")
 		(uuid "da18339c-22cf-4bda-bbc5-f62ef707b9dc")
-		(at 161.12 139.1 90)
+		(at 161.12 139.1 -90)
 		(property "Reference" "R2"
-			(at -1.75 -3.81 0)
+			(at 1.75 3.81 0)
 			(layer "F.Fab")
 			(hide yes)
 			(uuid "25a8310a-015b-47fd-a3b8-8693085f4c0d")
@@ -953,7 +953,7 @@
 		(attr through_hole)
 		(duplicate_pad_numbers_are_jumpers no)
 		(pad "1" thru_hole oval
-			(at 0 0)
+			(at 0 0 180)
 			(size 3 1.6)
 			(drill 0.8)
 			(layers "*.Cu" "*.Mask")
@@ -963,7 +963,7 @@
 			(uuid "b6f3a8f2-aeeb-4359-bda4-59fa8f1a48ba")
 		)
 		(pad "2" thru_hole oval
-			(at 0 -7.62)
+			(at 0 7.62 180)
 			(size 3 1.6)
 			(drill 0.8)
 			(layers "*.Cu" "*.Mask")
