@@ -20,8 +20,10 @@ Use a BME280 (a BMP280 lacks humidity). Connect it to the shared 100 kHz I²C bu
 | CSB | 3.3 V for I²C |
 | SDO | GND for address 0x76 |
 
-Check the breakout straps and SDA/SCL pull-ups to 3.3 V. No dedicated
-WD PCB is included. The KiCad carrier in this repository is for the SHT40.
+Check the breakout straps and SDA/SCL pull-ups to 3.3 V.
+The [shared WD carrier](../pcb/README.md#fbe_wd) provides solder pads for
+the BME280, button and display. Open the [KiCad 10 project](../pcb/fbe_wd/frostbee_v1.kicad_pro)
+to inspect the [front copper layout](../pcb/fbe_wd/frostbee_v1.kicad_pcb).
 Use the [shared pin assignments](../README.md#shared-hardware) for the
 ADC, application button and LED.
 
@@ -324,8 +326,8 @@ accuracy, real-device OTA operation or physical rollback.
 
 ## WeAct 3.7-inch BW bench wiring
 
-Wire directly to the **SuperMini module**. The U1 numbers below are from the
-[KiCad symbol](../pcb/sht40/frostbee_v1.kicad_sch), with labels cross-checked
+Use J1 on the WD carrier or wire directly to the **SuperMini module**. The U1 numbers below are from the
+[KiCad symbol](../pcb/fbe_wd/frostbee_v1.kicad_sch), with labels cross-checked
 against the [clone header pinout](https://www.beachyuk.com/blog/connecting-and-testing-promicro-nrf52840-clones).
 These are outer header positions. The TH carrier footprint omits several of
 these holes. Do not rely on underside access through that PCB. Check markings,

@@ -1,0 +1,105 @@
+(footprint "E-Paper"
+	(version 20260206)
+	(generator "pcbnew")
+	(generator_version "10.0")
+	(layer "F.Cu")
+	(property "Reference" "J1"
+		(at 0 0 0)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "8f0d8dee-f0fc-4fec-b6a9-44e68dba9d99")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Value" "E-Paper"
+		(at 0 0 0)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "d0f531bc-bbdd-43f6-bafe-eff483cb4f99")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Datasheet" ""
+		(at 0 0 0)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "1564fe61-659f-4707-84cd-700afe8ae649")
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+		)
+	)
+	(property "Description" ""
+		(at 0 0 0)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "920bd1e9-bb8a-4725-96e9-3c985ead8ddd")
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+		)
+	)
+	(sheetname "/")
+	(sheetfile "frostbee_v1.kicad_sch")
+	(attr smd)
+	(duplicate_pad_numbers_are_jumpers no)
+	(pad "1" smd oval
+		(at 0 0)
+		(size 3 1.6)
+		(layers "F.Cu" "F.Mask")
+		(uuid "fda1eaf1-c7e3-4105-97eb-158cd3e5007e")
+	)
+	(pad "2" smd oval
+		(at 0 -5.08)
+		(size 3 1.6)
+		(layers "F.Cu" "F.Mask")
+		(uuid "e8e9b3b1-967a-4f0a-bb8b-5ec59c6ebb49")
+	)
+	(pad "3" smd oval
+		(at -7.74 -7.62)
+		(size 3 1.6)
+		(layers "F.Cu" "F.Mask")
+		(uuid "2a074d00-cee7-4532-943d-797ac31da850")
+	)
+	(pad "4" smd oval
+		(at -7.74 -5.08)
+		(size 3 1.6)
+		(layers "F.Cu" "F.Mask")
+		(uuid "ef5dcc29-a12d-423a-bfcd-0ac4ac4b5345")
+	)
+	(pad "5" smd oval
+		(at -7.74 15.24)
+		(size 3 1.6)
+		(layers "F.Cu" "F.Mask")
+		(uuid "7a21b62c-79f0-415d-8c66-4813669421a7")
+	)
+	(pad "6" smd oval
+		(at -7.74 17.78)
+		(size 3 1.6)
+		(layers "F.Cu" "F.Mask")
+		(uuid "8d131532-65b3-4783-8ee7-71df76a030d7")
+	)
+	(pad "7" smd oval
+		(at -7.74 20.32)
+		(size 3 1.6)
+		(layers "F.Cu" "F.Mask")
+		(uuid "2047865b-1534-45c2-914f-8ee6f2b677f2")
+	)
+	(pad "8" smd oval
+		(at 0 7.62)
+		(size 3 1.6)
+		(layers "F.Cu" "F.Mask")
+		(uuid "238b6e6f-c37c-4c86-a858-864a962dcb3d")
+	)
+	(embedded_fonts no)
+)

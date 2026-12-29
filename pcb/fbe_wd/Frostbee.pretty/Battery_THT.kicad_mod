@@ -1,0 +1,106 @@
+(footprint "Battery_THT"
+	(version 20260206)
+	(generator "pcbnew")
+	(generator_version "10.0")
+	(layer "F.Cu")
+	(property "Reference" "BT1"
+		(at 0 0 0)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "f79ccc2f-6eb3-4f22-a654-9c789231f6b7")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Value" "Battery"
+		(at 0 0 0)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "17578b5d-87af-4c0a-a899-577503abb940")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Datasheet" ""
+		(at 0 0 0)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "a6e14f4f-c375-4533-9032-54571d05730e")
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+		)
+	)
+	(property "Description" "Single-cell battery"
+		(at 0 0 0)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "13697d86-55e2-404e-9c0c-0ac79d24e0c2")
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+		)
+	)
+	(property "Sim.Device" "V"
+		(at 0 0 0)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "9d4cbb8d-8e30-4a3f-baec-1bb78d8e182e")
+		(effects
+			(font
+				(size 1 1)
+			)
+		)
+	)
+	(property "Sim.Type" "DC"
+		(at 0 0 0)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "2ccfb25d-76ca-421b-8e99-e1266884f392")
+		(effects
+			(font
+				(size 1 1)
+			)
+		)
+	)
+	(property "Sim.Pins" "1=+ 2=-"
+		(at 0 0 0)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "32e5c6e8-6529-4d3d-b7cb-a508226deb84")
+		(effects
+			(font
+				(size 1 1)
+			)
+		)
+	)
+	(sheetname "/")
+	(sheetfile "frostbee_v1.kicad_sch")
+	(attr through_hole)
+	(duplicate_pad_numbers_are_jumpers no)
+	(pad "1" thru_hole oval
+		(at 0 0)
+		(size 3 1.6)
+		(drill 0.8)
+		(layers "*.Cu" "*.Mask")
+		(remove_unused_layers no)
+		(uuid "900ad486-d0b2-4994-bf1a-6bbc6b673a04")
+	)
+	(pad "2" thru_hole oval
+		(at 0 2.54)
+		(size 3 1.6)
+		(drill 0.8)
+		(layers "*.Cu" "*.Mask")
+		(remove_unused_layers no)
+		(uuid "d704f1ec-021b-4a1f-a4a3-1a0f3fe9ba31")
+	)
+	(embedded_fonts no)
+)
