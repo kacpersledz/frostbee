@@ -1,0 +1,71 @@
+(footprint "R_7.62"
+	(version 20260206)
+	(generator "pcbnew")
+	(generator_version "10.0")
+	(layer "F.Cu")
+	(property "Reference" "REF**"
+		(at 0 0 270)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "c11e8e60-1db9-45fa-b9c1-bafd4784359b")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Value" "100k"
+		(at 0 0 270)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "f2d20049-311a-41a4-bb1d-9be0375910f8")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Datasheet" ""
+		(at 0 0 270)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "ce761b9f-b0ff-4a6b-9b54-a8f5325fc79f")
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+		)
+	)
+	(property "Description" "Resistor"
+		(at 0 0 270)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "48b56b60-1234-460e-b640-b6068b453047")
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+		)
+	)
+	(attr through_hole)
+	(duplicate_pad_numbers_are_jumpers no)
+	(pad "1" thru_hole oval
+		(at 0 0 270)
+		(size 3 1.6)
+		(drill 0.8)
+		(layers "*.Cu" "*.Mask")
+		(remove_unused_layers no)
+		(uuid "8504be4e-10db-4383-a3c9-e2305816f990")
+	)
+	(pad "2" thru_hole oval
+		(at 0 7.62 270)
+		(size 3 1.6)
+		(drill 0.8)
+		(layers "*.Cu" "*.Mask")
+		(remove_unused_layers no)
+		(uuid "55050d1b-b7c7-4128-baeb-678e30c49e56")
+	)
+	(embedded_fonts no)
+)

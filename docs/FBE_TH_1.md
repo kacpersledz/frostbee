@@ -18,10 +18,10 @@ sets repeatability to 2.
 | SDA | P0.24 |
 | SCL | P1.00 |
 
-The [single-layer carrier PCB](../pcb/sht40/README.md) uses the SuperMini
-nRF52840 footprint. Open the [KiCad 10 project](../pcb/sht40/frostbee_v1.kicad_pro)
-to inspect the [schematic](../pcb/sht40/frostbee_v1.kicad_sch) and
-[front copper layout](../pcb/sht40/frostbee_v1.kicad_pcb). The PCB guide
+The [single-layer carrier PCB](../pcb/README.md#fbe_th_1) uses the SuperMini
+nRF52840 footprint. Open the [KiCad 10 project](../pcb/fbe_th_1/frostbee_v1.kicad_pro)
+to inspect the [schematic](../pcb/fbe_th_1/frostbee_v1.kicad_sch) and
+[front copper layout](../pcb/fbe_th_1/frostbee_v1.kicad_pcb). The PCB guide
 includes the footprint library and license information.
 
 Follow the [shared pin assignments](../README.md#shared-hardware) for the

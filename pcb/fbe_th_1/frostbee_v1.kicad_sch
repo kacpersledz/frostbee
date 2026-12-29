@@ -705,7 +705,7 @@
 			)
 			(embedded_fonts no)
 		)
-		(symbol "marbastlib-promicroish:nice_nano"
+		(symbol "Frostbee:nice_nano"
 			(exclude_from_sim no)
 			(in_bom no)
 			(on_board yes)
@@ -731,7 +731,7 @@
 					)
 				)
 			)
-			(property "Footprint" "PCM_marbastlib-xp-promicroish:nice_nano_AH_USBup"
+			(property "Footprint" ""
 				(at 0 -30.48 0)
 				(show_name no)
 				(do_not_autoplace no)
@@ -1705,7 +1705,7 @@
 		)
 	)
 	(symbol
-		(lib_id "marbastlib-promicroish:nice_nano")
+		(lib_id "Frostbee:nice_nano")
 		(at 81.28 52.07 0)
 		(unit 1)
 		(body_style 1)

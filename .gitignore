@@ -5,3 +5,19 @@
 /build-*.log
 /stage-*/
 /STAGE-*-REPORT.md
+
+# KiCad local settings, locks, caches and backups
+*.kicad_prl
+*-backups/
+*.kicad_*_bak
+*.kicad_*-bak
+*.sch-bak
+*.brd-bak
+*.kicad_pcb~
+*.kicad_sch~
+~*.lck
+.~lock.*#
+_autosave-*
+_auto_saved_files_
+fp-info-cache
+*-cache.lib

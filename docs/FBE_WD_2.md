@@ -19,6 +19,8 @@ its 24-hour change and the full-width history. The five plots use the same
 [OTA](dashboard/FBE_WD_2/ota.png) ·
 [Unknown battery](dashboard/FBE_WD_2/battery-unknown.png)
 
+WD_2 uses the [same carrier PCB as WD_1](../pcb/README.md#fbe_wd).
+
 Use the shared [Zigbee2MQTT and forecast instructions](FBE_WD_1.md#zigbee2mqtt-and-forecast)
 and [Li-ion power setup](FBE_WD_1.md#battery-and-power). Install the updated
 converter and display extension together. The display is fixed at build time.
