@@ -1,0 +1,13 @@
+description: SSD1683 4.2 inch 400x300 BWR panel
+compatible: "solomon,ssd1683-bwr"
+include: spi-device.yaml
+properties:
+  dc-gpios:
+    type: phandle-array
+    required: true
+  reset-gpios:
+    type: phandle-array
+    required: true
+  busy-gpios:
+    type: phandle-array
+    required: true

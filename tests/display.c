@@ -16,7 +16,16 @@ static int dc, reset, spi;
 static struct pin { int port, pin; } busy;
 static int64_t now;
 static int pulse, stuck, fail, n;
-static uint8_t commands[32], planes[2][37440], window[7];
+static uint8_t commands[512], planes[2][37440];
+#ifndef FROSTBEE_SSD1683
+static uint8_t window[7];
+#else
+static unsigned x0, x1, y0, y1, cursor, mode;
+static unsigned miss_activation, hold_activation, activations;
+static uint8_t controls[3];
+#define k_uptime_get_32() ((uint32_t)now)
+#define k_usleep(us) k_msleep(1)
+#endif
 static size_t used[2];
 
 static int64_t k_uptime_get(void) { return now; }
@@ -118,12 +127,28 @@ static int spi_write_dt(int *bus, struct spi_buf_set *tx)
 
 	assert(bus == &spi && !reset && tx->count == 1);
 	if (!dc) {
-		assert(b.len == 1 && n < 32);
+		assert(b.len == 1 && n < (int)sizeof(commands));
 		int op = commands[n++] = b.buf[0];
+#ifdef FROSTBEE_SSD1683
+		if (op == 0x12) {
+			memset(planes, 0xa5, sizeof(planes));
+			activations = mode = used[0] = used[1] = 0;
+		}
+		if (op == 0x20) {
+			assert(activations < sizeof(controls));
+			controls[activations++] = mode;
+			if (hold_activation == mode)
+				never_release = true;
+			if (miss_activation == mode) {
+				miss_activation = 0;
+				return 0;
+			}
+		}
+#endif
 		if (op == fail) {
 			return -EIO;
 		}
-		if (op == 4 || op == 0x12 || op == 2) {
+		if (op == 4 || op == 0x12 || op == 2 || op == 0x20) {
 			if (!stuck) {
 				/* One coalesced interrupt, possibly already high at ISR entry. */
 				pulse = !short_pulse;
@@ -133,6 +158,51 @@ static int spi_write_dt(int *bus, struct spi_buf_set *tx)
 		return 0;
 	}
 	int op = commands[n - 1];
+#ifdef FROSTBEE_SSD1683
+	switch (op) {
+	case 0x44:
+		assert(b.len == 2);
+		x0 = b.buf[0];
+		x1 = b.buf[1];
+		assert(x0 <= x1 && x1 < 50);
+		break;
+	case 0x45:
+		assert(b.len == 4);
+		y0 = b.buf[0] + 256 * b.buf[1];
+		y1 = b.buf[2] + 256 * b.buf[3];
+		assert(y0 <= y1 && y1 < 300);
+		break;
+	case 0x4e: assert(b.len == 1 && *b.buf == x0); break;
+	case 0x4f:
+		assert(b.len == 2 && b.buf[0] + 256U * b.buf[1] == y0);
+		cursor = 0;
+		break;
+	case 0x24:
+	case 0x26: {
+		unsigned plane = op == 0x26, width = x1 - x0 + 1;
+		assert(!y0 && y1 == 299 && b.len == 600);
+		if (plane)
+			assert(used[0] == 15000 && !x0 && width == 50);
+		else
+			assert(!used[1] && width == 2 && x0 * 300 == used[0]);
+		for (size_t i = 0; i < b.len; i++, cursor++) {
+			unsigned y = y0 + cursor / width;
+			assert(y <= y1);
+			planes[plane][50 * y + x0 + cursor % width] = b.buf[i];
+		}
+		used[plane] += b.len;
+		break;
+	}
+	case 0x1a: assert(b.len == 2 && b.buf[0] == 0x5a && !b.buf[1]); break;
+	case 0x22: assert(b.len == 1); mode = *b.buf; break;
+	case 0x10: assert(*b.buf == 3); break;
+	case 0x11: assert(*b.buf == 3); break;
+	case 0x18: assert(*b.buf == 0x80); break;
+	case 0x3c: assert(*b.buf == 5); break;
+	case 0x01: assert(b.len == 3 && !memcmp(b.buf, (uint8_t[]){43,1,0}, 3)); break;
+	default: assert(false);
+	}
+#else
 	if (op == 0x10 || op == 0x13) {
 		int i = op == 0x13;
 		assert(used[i] + b.len <= sizeof(planes[i]));
@@ -157,6 +227,7 @@ static int spi_write_dt(int *bus, struct spi_buf_set *tx)
 		assert(b.len == 1 && (op == 0x50 || op == 7));
 		assert(*b.buf == (op == 7 ? 0xa5 : 0x97));
 	}
+#endif
 	return 0;
 }
 
@@ -172,6 +243,146 @@ static int run(struct screen *screen, int fault, int bad_opcode)
 	return rc;
 }
 
+#ifdef FROSTBEE_SSD1683
+#include "dashboard_preview.h"
+
+static void check_draw(struct display_state *state, struct weather w, bool recovery)
+{
+	uint8_t next[PANEL_WIDTH * COLUMN_BYTES];
+	bool pulse_missing = miss_activation == 0x91;
+	n = 0;
+	int64_t start = now;
+	assert(!display_update(state, w) && state->valid);
+	assert(!armed && !registered && released && !dc && !reset);
+	assert(used[0] == 15000 && used[1] == 15000);
+	assert(!x0 && !y0 && x1 == 49 && y1 == 299);
+	static const uint8_t prefix[] = {
+		0x12,1,0x3c,0x18,0x11,0x44,0x45,0x4e,0x4f
+	};
+	static const uint8_t window[] = {0x11,0x44,0x45,0x4e,0x4f};
+	int offset = n - (recovery ? 3 : 6) - (int)sizeof(prefix) - 26 * 6;
+	assert(offset >= 0 && !memcmp(commands + offset, prefix, sizeof(prefix)));
+	for (int i = 0; i < 26; i++) {
+		const uint8_t *cmd = commands + offset + sizeof(prefix) + i * 6;
+		assert(!memcmp(cmd, window, sizeof(window)));
+		assert(cmd[5] == (i == 25 ? 0x26 : 0x24));
+	}
+	if (recovery) {
+		assert(offset > 0 && activations == 1 && controls[0] == 0xf7);
+		assert(!memcmp(commands + n - 3, (uint8_t[]){0x22,0x20,0x10}, 3));
+	} else {
+		assert(!offset && activations == 2 && controls[0] == 0x91 && controls[1] == 0xc7);
+		assert(!memcmp(commands + n - 6, (uint8_t[]){0x1a,0x22,0x20,0x22,0x20,0x10}, 6));
+		// Four reset delays, SWRESET BUSY, load, settle, display BUSY and sleep.
+		assert(now - start == 40 + 10 + (pulse_missing ? 2 : 10) + 2 + 10 + 100);
+	}
+	// Independent contiguous reference, with white set and top row first.
+	uint8_t reference[2][15000] = {0};
+	render_strip(&state->visible, 0, PANEL_WIDTH, next);
+	for (int y = 0; y < PANEL_HEIGHT; y++)
+		for (int x = 0; x < PANEL_WIDTH; x++)
+			if (!ink(next, x, y))
+				reference[0][y * 50 + x / 8] |= 128 >> (x % 8);
+	for (unsigned i = 0; i < 2; i++)
+		assert(!memcmp(planes[i], reference[i], sizeof(reference[i])));
+}
+
+void check_scheduled_draw(struct weather w)
+{
+	static struct display_state scheduled;
+	check_draw(&scheduled, w, false);
+}
+
+extern int dashboard_tests(int argc, char **argv);
+
+static void corner(const void *ctx, unsigned x, unsigned count, uint8_t *out)
+{
+	memset(out, 0, count * COLUMN_BYTES);
+	if (x + count == 400)
+		out[(count - 1) * COLUMN_BYTES] = *(const uint8_t *)ctx;
+}
+
+int main(int argc, char **argv)
+{
+	assert(!dashboard_tests(1, argv));
+	test_dashboard(argc > 1 ? argv[1] : NULL);
+	struct weather w = {-4000, 10000, 1100, 5, ENV_VALID, false};
+	struct display_state state = {0};
+	w.clock_enabled = true;
+	w.date = (calendar_date_t){2, 1, 1};
+	for (int dark = 0; dark <= 1; dark++) {
+		w.inverted = dark;
+		w.header_only = false;
+		check_draw(&state, w, false);
+		n = 0;
+		assert(!display_update(&state, w) && !n);
+		w.temperature += 150;
+		w.humidity -= 125;
+		check_draw(&state, w, false);
+		w.header_only = true;
+		w.temperature += 100;
+		for (int i = 2; i <= 13; i++) {
+			w.minute++;
+			check_draw(&state, w, false);
+		}
+	}
+	w.ota = true;
+	check_draw(&state, w, false);
+	w.ota = false;
+	check_draw(&state, w, false);
+	w.clock_enabled = false;
+	check_draw(&state, w, false);
+	w.clock_enabled = true;
+	check_draw(&state, w, false);
+	uint8_t black = 0, white = 0x80;
+	for (int i = 0; i < 2; i++) {
+		n = 0;
+		assert(!panel_refresh(corner, i ? &black : &white, NULL, NULL, PANEL_WIDTH));
+		assert(x0 == 0 && x1 == 49 && y0 == 0 && y1 == 299);
+		assert(used[0] == 15000 && used[1] == 15000 && planes[0][14999] == !i && !planes[1][14999]);
+	}
+	fail = 0x1a;
+	w.minute++;
+	check_draw(&state, w, true);
+	fail = 0;
+	miss_activation = 0x91;
+	w.minute++;
+	check_draw(&state, w, false);
+	miss_activation = 0xc7;
+	w.minute++;
+	check_draw(&state, w, true);
+	assert(!miss_activation);
+	for (unsigned i = 0; i < 2; i++) {
+		hold_activation = i ? 0xc7 : 0x91;
+		n = 0;
+		int64_t start = now;
+		assert(panel_refresh(render_strip, &state.visible, NULL, NULL, PANEL_WIDTH) == -ETIMEDOUT);
+		assert(now - start >= 30000 && now - start < 61000);
+		never_release = false;
+	}
+	hold_activation = 0;
+	fail = 0x1a;
+	miss_activation = 0xf7;
+	w.header_only = false;
+	w.inverted = !w.inverted;
+	struct screen confirmed = state.visible;
+	n = 0;
+	assert(display_update(&state, w) == -ETIMEDOUT && !state.valid && !miss_activation);
+	assert(!memcmp(&confirmed, &state.visible, sizeof(confirmed)));
+	fail = 0;
+	check_draw(&state, w, false);
+	fail = 0x24;
+	n = 0;
+	w.minute++;
+	assert(display_update(&state, w) == -EIO && !state.valid && commands[n - 1] == 0x10);
+	fail = 0;
+	check_draw(&state, w, false);
+	assert(run(&state.visible, 0, 0x24) == -EIO && commands[n - 1] == 0x10);
+	assert(run(&state.visible, 1, 0) == -ETIMEDOUT && now < 91000);
+	assert(run(&state.visible, -1, 0) == -ETIMEDOUT && now < 31000);
+	assert(!run(&state.visible, 0, 0));
+}
+#else
 /* Compile the actual pre-association producer against failing ADC reads. */
 #define k_mutex_lock(m, t) assert(!locked++)
 #define k_mutex_unlock(m) assert(locked-- == 1)
@@ -511,3 +722,4 @@ int main(int argc, char **argv)
 	fail = 0x91;
 	assert(!display_update(&state, w) && state.valid && !state.partial_count);
 }
+#endif

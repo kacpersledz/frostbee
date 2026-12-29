@@ -26,7 +26,8 @@ function settings(options) {
     };
 }
 
-const topicFilter = "espressbee/forecast/+";
+// Temporary second subscription for existing forecast publishers.
+const topicFilters = ["frostbee/forecast/+", "espressbee/forecast/+"];
 const hour = 3600000;
 const conditions = ["unknown", "sunny", "clear-night", "partlycloudy", "cloudy", "rainy", "pouring",
     "snowy", "snowy-rainy", "fog", "hail", "lightning", "lightning-rainy", "windy", "windy-variant", "exceptional"];
@@ -40,11 +41,12 @@ function timestamp(value) {
     return Number.isFinite(ms) && new Date(day).toISOString().startsWith(day) ? ms : NaN;
 }
 
-function cachePublication(cache, {topic, message}) {
-    const entity = /^espressbee\/forecast\/(weather\.[a-z0-9_]+)$/.exec(topic)?.[1];
+function cachePublication(cache, {topic, message}, logger) {
+    const entity = /^(?:frostbee|espressbee)\/forecast\/(weather\.[a-z0-9_]+)$/.exec(topic)?.[1];
     if (!entity) return;
+    const current = cache.get(entity);
     if (message.length === 0) {
-        cache.delete(entity);
+        if (current?.topic === topic) cache.delete(entity);
         return;
     }
     let data;
@@ -56,8 +58,10 @@ function cachePublication(cache, {topic, message}) {
     const published = timestamp(data?.published_at);
     const now = Date.now();
     if (!Number.isFinite(published) || published > now + 60000 || published + 2 * hour <= now ||
-        published < cache.get(entity)?.published || !Array.isArray(data.forecast)) return;
+        published < current?.published || !Array.isArray(data.forecast)) return;
 
+    // Prefer Frostbee on ties regardless of retained replay order.
+    if (published === current?.published && current.topic.startsWith("frostbee/") && current.topic !== topic) return;
     const points = new Map();
     for (const point of data.forecast.slice(0, 24)) {
         const at = timestamp(point?.datetime);
@@ -72,7 +76,10 @@ function cachePublication(cache, {topic, message}) {
             points.set(at, {temp, rain, code});
         }
     }
-    if (points.size) cache.set(entity, {published, points});
+    if (points.size) {
+        cache.set(entity, {topic, published, points});
+        logger.debug(`Frostbee cached ${entity} published ${data.published_at} (${points.size} points)`);
+    }
 }
 
 // Short, stable identifier for the selected entity. Zero means disabled.
@@ -130,10 +137,10 @@ export default class FrostbeeDisplay {
     }
 
     async start() {
-        this.eventBus.onMQTTMessage(this, message => cachePublication(this.forecasts, message));
+        this.eventBus.onMQTTMessage(this, message => cachePublication(this.forecasts, message, this.logger));
         this.eventBus.onDeviceMessage(this, async ({device, cluster, type, endpoint, meta, data}) => {
-            if (cluster !== "espressbeeOutside" ||
-                device.definition?.model !== "FBE_WD_1" || endpoint.ID !== 1) return;
+            if (cluster !== "frostbeeOutside" ||
+                !["FBE_WD_1", "FBE_WD_2"].includes(device.definition?.model) || endpoint.ID !== 1) return;
             const weather = type === "commandRequestForecast";
             const dashboard = type === "commandRequestDashboard";
             if (!weather && !dashboard && type !== "commandRequestOutside") return;
@@ -161,16 +168,18 @@ export default class FrostbeeDisplay {
                 this.logger.warning(`Frostbee response to ${device.ieeeAddr} failed: ${error.message}`);
             }
         });
-        try {
-            await this.mqtt.subscribe(topicFilter);
-        } catch (error) {
-            this.logger.warning(`Forecast subscription failed: ${error.message}`);
-        }
+        await Promise.all(topicFilters.map(async filter => {
+            try {
+                await this.mqtt.subscribe(filter);
+            } catch (error) {
+                this.logger.warning(`Forecast subscription failed for ${filter}: ${error.message}`);
+            }
+        }));
     }
 
     async stop() {
         this.eventBus.removeListeners(this);
         this.forecasts.clear();
-        await this.mqtt.unsubscribe(topicFilter);
+        await Promise.all(topicFilters.map(filter => this.mqtt.unsubscribe(filter)));
     }
 }

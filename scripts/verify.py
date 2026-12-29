@@ -19,7 +19,7 @@ if not __debug__:
 root = Path(__file__).resolve().parents[1]
 out, profile, key = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3])
 model = sys.argv[4] if len(sys.argv) > 4 else "FBE_TH_1"
-image_type = {"FBE_TH_1": 1, "FBE_WD_1": 2}[model]
+image_type = {"FBE_TH_1": 1, "FBE_WD_1": 2, "FBE_WD_2": 3}[model]
 app = out / "app/zephyr"
 boot = out / "mcuboot/zephyr"
 capacity = 450560
@@ -60,7 +60,7 @@ def inspect(folder, chosen, start, required, disabled=""):
                 offset = symbol["st_value"] - section["sh_addr"]
                 return section.data()[offset:offset + symbol["st_size"]]
 
-            weather = model == "FBE_WD_1"
+            weather = model != "FBE_TH_1"
             # ZBOSS packed simple descriptor: server count, client count, cluster IDs.
             servers = [0, 3, 1, 0x0402, 0x0405] + ([0x0403] if weather else [])
             clients = [0x000a, 0xfc71, 3] if weather else [3]
@@ -103,7 +103,7 @@ cfg, ram = inspect(app, "slot0_partition", 0x11000,
     "ZIGBEE_FOTA_DOWNLOAD_RESUME DFU_MULTI_IMAGE_SAVE_PROGRESS DFU_TARGET_STREAM_SAVE_PROGRESS "
     + (diagnostics + " MCUBOOT_USB_SUPPORT USB_DEVICE_STACK USB_CDC_ACM PRINTK BOOT_BANNER NCS_BOOT_BANNER CBPRINTF_FP_SUPPORT"
        if profile == "prod" else ""))
-if model == "FBE_WD_1":
+if model != "FBE_TH_1":
     assert ram <= 0x3f800 and boot_ram <= 0x3f800, "retained RAM overlap"
     for folder in (app, boot):
         assert re.search(r"^RAM\s+0x20000000\s+0x0*3f800\b",
@@ -117,7 +117,7 @@ assert cfg["ZIGBEE_FOTA_ENDPOINT"] == "10" and cfg["ZIGBEE_FOTA_DATA_BLOCK_SIZE"
 raw = (app / "zephyr.bin").read_bytes()
 assert int(cfg["ZIGBEE_FOTA_IMAGE_TYPE"], 0) == image_type
 assert model.encode() in raw
-assert (cfg.get("BME280") == "y") == (image_type == 2)
+assert (cfg.get("BME280") == "y") == (image_type != 1)
 assert (cfg.get("SHT4X") == "y") == (image_type == 1)
 build_date = (app.parent / "build_date.txt").read_text().strip()
 assert re.fullmatch(r"[0-9]{8}", build_date) and build_date.encode() in raw, "Zigbee dateCode"

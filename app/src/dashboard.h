@@ -7,7 +7,7 @@
 
 struct settings {
 	uint64_t source;
-	uint16_t start, end, limit;
+	uint16_t start, end, limit; /* Retained ABI, limit used only on WD_1. */
 	bool dark;
 };
 
@@ -134,7 +134,9 @@ static inline bool decode_dashboard(struct retained *r, const uint8_t *p, size_t
 		s.start = 360;
 	if (s.end >= 1440)
 		s.end = 1320;
+#ifndef FROSTBEE_SSD1683
 	s.limit = little16(p + 9);
+#endif
 	memcpy(&s.source, p + 11, 8);
 	bool source_changed = s.source != r->settings.source;
 	if (source_changed)

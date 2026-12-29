@@ -2,7 +2,7 @@ name: Release
 
 # Triggered by version tags: git tag v1.2.3 && git push origin v1.2.3
 #
-# Builds both PROD models and publishes one release with a shared OTA index.
+# Builds all PROD models and publishes one release with a shared OTA index.
 #
 # Optional MCUBOOT_SIGNING_KEY holds the fleet's P-256 PEM.
 # Without it the build uses the public SDK example key. See README.
@@ -51,7 +51,7 @@ jobs:
           SDK_DIR: ${{ github.workspace }}/sdk
           ZEPHYR_SDK_INSTALL_DIR: ${{ github.workspace }}/zephyr-sdk-1.0.1
         run: |
-          for model in FBE_TH_1 FBE_WD_1; do
+          for model in FBE_TH_1 FBE_WD_1 FBE_WD_2; do
             app/scripts/build prod "build-$model" "$model"
           done
           python3 app/scripts/package_release.py "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME"

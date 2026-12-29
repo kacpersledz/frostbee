@@ -12,14 +12,30 @@ conf="$root/app/$profile.conf"
 boot_overlay="$root/app/sysbuild/mcuboot.overlay"
 case $model in
     FBE_TH_1) default_out=build-$profile ;;
-    FBE_WD_1)
+    FBE_WD_1|FBE_WD_2)
         default_out=build-$model-$profile
         boot_overlay+=";$root/app/boards/retained.overlay"
-        conf+=";$root/app/$model.conf"
+        conf+=";$root/app/weather.conf;$root/app/$model.conf"
         overlay="${overlay:+$overlay;}$root/app/boards/$model.overlay"
         ;;
     *) echo "Unknown hardware: $model" >&2; exit 2 ;;
 esac
+extra=()
+if [[ ${SSD1683_DIAGNOSTIC:-0} == 1 || ${SSD1683_DIAGNOSTIC:-0} == fast || ${SSD1683_DIAGNOSTIC:-0} == read ]]; then
+    [[ $profile == dev && $model == FBE_WD_2 ]] || exit 2
+    default_out=build-FBE_WD_2-diag-dev
+    conf="$root/app/ssd1683-dev.conf"
+    extra=(-Dapp_SSD1683_DIAGNOSTIC=ON -Dapp_CONF_FILE="$conf")
+    if [[ $SSD1683_DIAGNOSTIC == fast ]]; then
+        default_out=build-FBE_WD_2-fast-full-dev
+        extra+=(-Dapp_SSD1683_FAST_FULL=ON)
+    fi
+    conf=""
+    if [[ $SSD1683_DIAGNOSTIC == read ]]; then
+        default_out=build-FBE_WD_2-read-dev
+        extra+=(-Dapp_SSD1683_READ=ON -Dapp_CONFIG_SPI=n)
+    fi
+fi
 out=$(realpath -m "${2:-$default_out}")
 # Actions supplies PEM text. Local builds may point to a persistent file.
 if [[ ${MCUBOOT_SIGNING_KEY:-} == *"-----BEGIN "* || ${MCUBOOT_SIGNING_KEY:-} == *$'\n'* ]]; then
@@ -41,8 +57,11 @@ cd "${SDK_DIR:?Set SDK_DIR to the west workspace}"
 west build -p always --sysbuild -b nrf52840dongle/nrf52840 -d "$out" "$root/app" -- \
     -Dapp_CONFIG_MCUBOOT_IMGTOOL_SIGN_VERSION="\"$version\"" \
     -Dapp_EXTRA_DTC_OVERLAY_FILE="$overlay" \
-    -Dapp_EXTRA_CONF_FILE="$conf" \
+    "${extra[@]}" -Dapp_EXTRA_CONF_FILE="$conf" \
     -Dmcuboot_CONF_FILE="$SDK_DIR/bootloader/mcuboot/boot/zephyr/prj.conf;$root/app/sysbuild/mcuboot.conf" \
     -Dmcuboot_DTC_OVERLAY_FILE="$boot_overlay" \
     -DSB_CONFIG_BOOT_SIGNATURE_KEY_FILE="\"$key\""
+if (( ${#extra[@]} )); then
+    exec python3 -B "$root/scripts/pack_diag.py" "$out" "$key"
+fi
 python3 -B "$root/scripts/verify.py" "$out" "$profile" "$key" "$model"

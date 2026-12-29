@@ -9,7 +9,7 @@ const optional = (name, type = Zcl.DataType.UINT8, size = 1) => ({name, type,
 const entity = optional("entity", Zcl.DataType.UINT32, 4);
 
 const outside = {
-    name: "espressbeeOutside",
+    name: "frostbeeOutside",
     ID: 0xfc71,
     manufacturerCode: 0xfff1,
     attributes: {},
@@ -83,9 +83,9 @@ const definitions = [
         ota: true,
         extend: measurements(),
     },
-    {
-        zigbeeModel: ['FBE_WD_1'],
-        model: 'FBE_WD_1',
+    ...['FBE_WD_1', 'FBE_WD_2'].map(model => ({
+        zigbeeModel: [model],
+        model,
         vendor: 'Frostbee',
     options: [
         new Text("active_hours_start", access.SET)
@@ -96,9 +96,9 @@ const definitions = [
             .withDescription("Show HH:MM and refresh each minute during active hours (default false)."),
         new Binary("dark_mode", access.SET, true, false)
             .withDescription("White text on a black background (default false)."),
-        new Numeric("partial_refreshes_before_full", access.SET)
+        ...(model === "FBE_WD_1" ? [new Numeric("partial_refreshes_before_full", access.SET)
             .withValueMin(0).withValueMax(65535).withValueStep(1)
-            .withDescription("Successful partial updates before a full update (default 10, 0 disables periodic full updates)."),
+            .withDescription("Successful partial updates before a full update (default 10, 0 disables periodic full updates).")] : []),
         new Text("weather_entity", access.SET)
             .withDescription("Home Assistant weather entity (weather.forecast_dom). Clear to disable."),
         new Text("external_sensor", access.SET)
@@ -107,7 +107,7 @@ const definitions = [
     // The extension handles this command without publishing a local measurement.
     fromZigbee: [{cluster: outside.name, type: ["commandRequestDashboard", "commandRequestOutside", "commandRequestForecast"], convert: () => {}}],
 
-        description: 'Weather Display 1 (BME280)',
+        description: `Weather Display ${model.slice(-1)} (BME280)`,
         ota: true,
         extend: [
             m.deviceAddCustomCluster(outside.name, outside),
@@ -125,7 +125,7 @@ const definitions = [
                 reporting: {min: 600, max: 600, change: 1},
             }),
         ],
-    },
+    })),
 ];
 
 export default definitions;

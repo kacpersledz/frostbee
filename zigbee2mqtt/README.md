@@ -2,14 +2,14 @@
 
 External converter for Frostbee sensor to make it a "supported" device in Zigbee2MQTT.
 Install only one converter. Both `frostbee.js` (primary) and `frostbee.mjs`
-include FBE_TH_1 and FBE_WD_1. WD adds measured pressure in hPa with a
+include FBE_TH_1, FBE_WD_1 and FBE_WD_2. WD adds measured pressure in hPa with a
 600 s reporting interval and 1 hPa change threshold. Its battery
 percentage uses Li-ion while TH uses LiFePO4. The hardware observations below
 apply to TH.
 
 Use the [shared OTA index](../README.md#z2m-automatic-ota-configuration)
-for both models. The release workflow adds WD to the index on the first
-dual-model release. Select image type 1 for TH and 2 for WD when testing
+for all three models. The release workflow generates entries for each published build.
+Select image type 1 for TH_1, 2 for WD_1 and 3 for WD_2 when testing
 local OTA files. The unqualified `frostbee.zigbee` alias is TH only.
 
 ## Installation (Zigbee2MQTT 2.13.0)
@@ -26,14 +26,18 @@ advanced:
 
 Zigbee2MQTT 2.13.0 is the validated and supported version for this converter.
 
-### Weather Display 1
+### Weather displays
 
 Install the matching [extension](frostbee-display-extension.mjs) in
 `data/external_extensions/` alongside the converter directory. Restart
 Zigbee2MQTT after replacing both files. The extension answers the display's
 requests for settings, outdoor measurements and forecasts. Set the WD
 device option `clock_enabled` to true for a minute clock during active
-hours. The default is false. Changes arrive with the next settings exchange. For the Home Assistant
+hours. The default is false. WD_2 refreshes the whole panel each minute
+when the clock is active, increasing energy consumption. Only WD_1 exposes
+`partial_refreshes_before_full`. The [Frostbee automation](../docs/home-assistant-forecast.yaml)
+publishes retained forecasts on `frostbee/forecast/<weather_entity>`.
+Changes arrive with the next settings exchange. For the Home Assistant
 add-on, use `/config/zigbee2mqtt/external_extensions/` under the same data
 directory as the converter. [Device options and forecast setup](../docs/FBE_WD_1.md#zigbee2mqtt-and-forecast)
 
@@ -104,7 +108,7 @@ directory as the converter. [Device options and forecast setup](../docs/FBE_WD_1
 ## What this does
 
 - Registers Frostbee as a supported device (no more "Unsupported" warning)
-- Proper vendor name (Frostbee) and model (FBE_TH_1 or FBE_WD_1) in device list
+- Proper vendor name (Frostbee) and model (FBE_TH_1, FBE_WD_1 or FBE_WD_2) in device list
 - Configures standard temperature, humidity, battery and (on WD) pressure clusters
 - Battery reporting with voltage and percentage
 
@@ -170,7 +174,7 @@ If the converter loads but device still shows as unsupported:
 1. Check if the `zigbeeModel` in the converter matches the device
 2. In Z2M, go to the device → "Exposes" tab
 3. Look for the model ID reported by the device
-4. Check for `FBE_TH_1` or `FBE_WD_1` and install the matching firmware
+4. Check for `FBE_TH_1`, `FBE_WD_1` or `FBE_WD_2` and install the matching firmware
 
 ### Battery not reporting
 
@@ -179,7 +183,7 @@ If temperature/humidity work but battery doesn't show:
 1. Check ZCL Power Configuration cluster is bound
 2. In Z2M device page → "Clusters" → ensure `genPowerCfg` is listed
 3. Force a reading: Briefly press the P0.31 application button (not RST/nRESET)
-4. Wait for the next battery update (every 18 hours for either model)
+4. Wait for the next battery update (every 18 hours for all models)
 
 ### Configure or Interview changes the supported-device state
 

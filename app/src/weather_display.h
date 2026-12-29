@@ -20,7 +20,9 @@ struct weather {
 	uint8_t outside_stale;
 	bool force, ota, clock_enabled, header_only;
 	uint16_t minute;
+#ifndef FROSTBEE_SSD1683
 	uint16_t limit;
+#endif
 	int16_t pressure_tenths;
 	calendar_date_t date;
 	outside_t outside;
