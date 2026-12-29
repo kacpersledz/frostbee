@@ -129,9 +129,68 @@ static void test_content(const uint8_t *frame, const struct screen *s)
 		expect_sprite(frame, 287, 175, hpa, dark);
 }
 
+static void test_populated(const char *dir)
+{
+	struct weather w = {
+		.temperature = 2156, .humidity = 4732, .pressure = 1013, .battery = 152,
+		.environment = ENV_VALID, .date = {3, 8, 5}, .minute = 8 * 60 + 35,
+		.outside = {-312, 8120, 3},
+		.forecast = {{
+			{541, 0, -32, 1}, {661, 0, 14, 3}, {781, 0, 42, 4},
+			{901, 4, 33, 5}, {1021, 12, 12, 6},
+		}},
+	};
+	measurements_t h = {0};
+	for (int i = 0; i <= SLOTS; i++) {
+		measurement_t local = {2000 + i * 3 + i % 8 * 9, 10090 + i + i % 7, 5200 - i * 10};
+		outside_t out = {-650 + i * 7, 7600 + i * 11, 3};
+		history_record(&h, i * SLOT_SECONDS, &local, i == 17 ? (outside_t){0} : out);
+	}
+	chart_prepare(&w.charts, &h);
+	const forecast_t forecast = w.forecast;
+	const char *names[] = {"normal", "dark", "long-date", "ota", "ota-dark", "no-forecast",
+			       "stale-outside", "clock", "clock-dark", "stale-temp", "stale-rh",
+			       "battery-full", "battery-half", "battery-empty", "battery-unknown"};
+	uint8_t frame[PANEL_WIDTH * COLUMN_BYTES], previous[sizeof(frame)];
+	for (unsigned i = 0; i < sizeof(names) / sizeof(*names); i++) {
+		w.inverted = i == 1 || i == 4 || i == 8;
+		w.clock_enabled = i >= 7;
+		w.ota = i == 3 || i == 4;
+		w.outside_stale = i == 6 ? 3 : i == 9 ? 1 : i == 10 ? 2 : 0;
+		if (i >= 11)
+			w.battery = (uint8_t[]){200, 100, 0, BATTERY_UNAVAILABLE}[i - 11];
+		if (i >= 2)
+			w.date = (calendar_date_t){1, 28, 10};
+		w.forecast = i == 5 || i == 6 ? (forecast_t){0} : forecast;
+		struct screen s;
+		format_screen(&s, w);
+		assert(!strcmp(s.clock, w.clock_enabled ? "08:35" : ""));
+		if (i >= 2)
+			assert(!strcmp(s.date, "poniedziałek, 28 października"));
+		for (int x = 0; x < PANEL_WIDTH; x += 16)
+			render_strip(&s, x, 16, frame + x * COLUMN_BYTES);
+		if (i == 1 || i == 4 || i == 8)
+			for (unsigned j = 0; j < sizeof(frame); j++)
+				assert((frame[j] ^ previous[j]) == 255);
+		if (i == 3)
+			for (int x = 0; x < PANEL_WIDTH; x++)
+				assert(!memcmp(frame + x * COLUMN_BYTES, previous + x * COLUMN_BYTES,
+					       COLUMN_BYTES - 3));
+		if (w.outside_stale & 1)
+			expect_sprite(frame, 297, 112, hourglass, false);
+		if (w.outside_stale & 2)
+			expect_sprite(frame, 297, 147, hourglass, false);
+		if (i == 5)
+			expect_sprite(frame, 27, 31, hour_missing, false);
+		preview(dir, names[i], frame, PANEL_HEIGHT);
+		memcpy(previous, frame, sizeof(frame));
+	}
+}
+
 static void test_dashboard(const char *dir)
 {
 	test_formatting();
+
 	static const struct {
 		const char *name;
 		struct weather sample;
@@ -197,6 +256,7 @@ static void test_dashboard(const char *dir)
 	for (int x = 6; x < 24; ++x)
 		assert(ink(frame, 118 + x, 10 + 14));
 	preview(dir, "icons", frame, 88);
+	test_populated(dir);
 
 	/* An unknown code must select the question mark. */
 	weather_icon(&strip, 14, 100, UINT8_MAX);

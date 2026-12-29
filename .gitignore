@@ -1,0 +1,7 @@
+
+# Local build artifacts
+/build/
+/build-*/
+/build-*.log
+/stage-*/
+/STAGE-*-REPORT.md

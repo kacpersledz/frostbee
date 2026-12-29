@@ -11,6 +11,8 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from elftools.elf.elffile import ELFFile
 from intelhex import IntelHex
 
+from ota_budget import verify_ota_budget
+
 if not __debug__:
     raise RuntimeError("Run verification without Python optimization")
 
@@ -61,9 +63,10 @@ def inspect(folder, chosen, start, required, disabled=""):
             weather = model == "FBE_WD_1"
             # ZBOSS packed simple descriptor: server count, client count, cluster IDs.
             servers = [0, 3, 1, 0x0402, 0x0405] + ([0x0403] if weather else [])
+            clients = [0x000a, 0xfc71, 3] if weather else [3]
             desc = symbol_bytes("simple_desc_frostbee_ep")
-            assert desc[6:] == struct.pack("<BB" + "H" * (len(servers) + 1),
-                                           len(servers), 1, *servers, 3)
+            assert desc[6:] == struct.pack("<BB" + "H" * (len(servers) + len(clients)),
+                                           len(servers), len(clients), *servers, *clients)
             assert bool(symbols.get_symbol_by_name("pressure_attr_list")) == weather
             if weather:
                 # After the 10-byte cluster revision entry: ID, signed int16, read/report.
@@ -100,6 +103,11 @@ cfg, ram = inspect(app, "slot0_partition", 0x11000,
     "ZIGBEE_FOTA_DOWNLOAD_RESUME DFU_MULTI_IMAGE_SAVE_PROGRESS DFU_TARGET_STREAM_SAVE_PROGRESS "
     + (diagnostics + " MCUBOOT_USB_SUPPORT USB_DEVICE_STACK USB_CDC_ACM PRINTK BOOT_BANNER NCS_BOOT_BANNER CBPRINTF_FP_SUPPORT"
        if profile == "prod" else ""))
+if model == "FBE_WD_1":
+    assert ram <= 0x3f800 and boot_ram <= 0x3f800, "retained RAM overlap"
+    for folder in (app, boot):
+        assert re.search(r"^RAM\s+0x20000000\s+0x0*3f800\b",
+                         (folder / "zephyr.map").read_text(), re.M), f"{folder} retained RAM reservation"
 for name, minimum in dict(MAIN_STACK_SIZE=4096, SYSTEM_WORKQUEUE_STACK_SIZE=2048,
                           HEAP_MEM_POOL_SIZE=4096, ZBOSS_DEFAULT_THREAD_STACK_SIZE=5120,
                           NRF_802154_RX_BUFFERS=16).items():
@@ -200,5 +208,4 @@ Signed region SHA256 {tlvs[0x10].hex()}
 """
 print(report)
 (out / "size.txt").write_text(report)
-if profile == "prod" and len(ota) >= 300 * 1024:
-    raise ValueError("Production OTA exceeds size budget")
+verify_ota_budget(model, profile, len(ota))

@@ -29,9 +29,25 @@ ADC, application button and LED.
 
 ## Battery and power
 
-WD temporarily uses the [LiFePO4 divider and charge curve](../README.md#battery-voltage-measurement).
-**The percentage is invalid for Li-ion and Li-Po cells**, including recovered
-phone batteries. Power consumption has not been measured on WD.
+WD uses the [same ADC divider](../README.md#battery-voltage-measurement)
+and a build-time [Espressbee Li-ion curve](https://github.com/qxtno/espressbee-display/blob/main/main/battery.h).
+Interpolation uses the original millivolts and rounds to the nearest Zigbee
+half percent, rounding ties up. Voltage reporting separately rounds to 100 mV.
+
+| mV | ≤3250 | 3500 | 3650 | 3700 | 3750 | 3800 | 3900 | 4000 | ≥4100 |
+|---|---|---|---|---|---|---|---|---|---|
+| Charge | 0% | 5% | 10% | 20% | 35% | 50% | 70% | 85% | 100% |
+
+[Full](dashboard/battery-full.png) · [Half](dashboard/battery-half.png) ·
+[Empty](dashboard/battery-empty.png) · [Unknown](dashboard/battery-unknown.png)
+
+Startup samples once for the screen, trial health check and first Zigbee
+update. The 10-minute local wake checks a monotonic 18-hour deadline during
+pairing, outages, recovery, quiet hours and OTA. Button reads leave that
+deadline unchanged. The latest valid pair stays pending until the Zigbee
+attributes can be committed together. Quiet hours suppress periodic draws.
+The OTA header keeps the visible gauge until the next normal draw.
+Power consumption still requires hardware validation.
 
 ## Sampling and reporting
 
@@ -48,7 +64,7 @@ The initial unknown value is 0x8000. Reject failed reads and values outside
 part of the sample. Retain the last good attributes on failure.
 
 The [shared Zigbee2MQTT converter](../README.md#home-assistant-integration)
-uses the temperature and humidity reporting window (600–3600 s) with a
+requests 600 s reporting for all three environmental channels with a
 1 hPa threshold, the smallest representable change. ZHA can discover the
 standard pressure cluster directly. Actual reporting depends on coordinator
 binding and configuration.
@@ -65,13 +81,30 @@ rounded to 24 pixels. Any positive charge fills at least one pixel. An empty
 outline means 0% and a question mark means no valid estimate yet. A failed
 battery read retains the last valid estimate independently of the BME280.
 
-The header reserves space for the Polish weekday, day and month (for example
-“środa, 8 października”). Dashes stand in for the date, **ZEW.** outdoor
-readings and pressure change. Each of five forecast cells reserves the time,
-condition, temperature and rainfall. All five 24-hour plots retain their axes
-and show dashes without a series. Only the pressure plot carries the shared
-time scale from −24h to “teraz”. No clock, forecast, remote readings or history
-feed the dashboard yet.
+The default header shows the full Polish date on the left and battery on
+the right. Enable `clock_enabled` to show **HH:MM** on the left and center
+the date between the clock and battery. Long dates use the smaller bitmap
+font. Zigbee Time supplies the local time, timezone and daylight-saving
+transitions at startup, at the first active cycle of each day and on a
+short press. A failed read keeps the previous reference and retries on
+the next cycle. Battery measurements run every 18 hours, at startup and
+on a short press.
+
+[Clock enabled](dashboard/clock.png) · [Clock in dark mode](dashboard/clock-dark.png) ·
+[Long Polish date](dashboard/long-date.png) · [OTA](dashboard/ota.png) ·
+[Dark OTA](dashboard/ota-dark.png) · [Missing forecast](dashboard/no-forecast.png) ·
+[Stale outdoor sensor](dashboard/stale-outside.png)
+
+The five plots use 48 half-hour slots. Gaps mark missing samples. The pressure
+plot shows the shared timeline from −24h to “teraz” and a 24-hour change
+when both endpoints are available. Local history continues during coordinator
+outages and OTA if the clock is synchronized. A source change clears only
+the two outdoor series. A missing or invalid field keeps its own last value with an
+hourglass for up to 24 hours from its last valid reception. A timeout affects
+both fields. Only fresh values enter each history series. Changing or clearing
+the address removes both cached values and the outdoor series.
+
+[Stale temperature](dashboard/stale-temp.png) · [Stale humidity](dashboard/stale-rh.png)
 
 [Missing local sample](dashboard/missing.png) ·
 [Low battery and negative temperature](dashboard/low.png) ·
@@ -93,11 +126,118 @@ The three BME280 channels share a state in the queued
 | Valid | A successful read displays the current values without hourglasses. |
 | Stale | A failed read after a success keeps all three previous values. Hourglasses beside WEW. and pressure flag the retained readings. |
 
-The hourglasses reflect the most recent measurement attempt, with no age
-threshold. A successful read removes both even when the rounded values stay
-the same. Repeated failures alone leave a successfully drawn screen asleep.
-Battery changes can still update it. Zigbee delivery and OTA confirmation do
-not determine the displayed state.
+A good sample clears both local hourglasses. The outdoor hourglass beside
+ZEW. follows the external source independently. Zigbee2MQTT supplies its
+last known measurements without a sample timestamp, so WD tracks the
+age of the last usable reply.
+
+## Zigbee2MQTT and forecast
+
+1. Enable `advanced.enable_external_js: true` in Zigbee2MQTT 2.13.0.
+   Install [frostbee.js](../zigbee2mqtt/frostbee.js) in `external_converters/`
+   and [frostbee-display-extension.mjs](../zigbee2mqtt/frostbee-display-extension.mjs)
+   in `external_extensions/` under the same data directory. Replace both
+   files from this branch even if you installed the earlier snapshot.
+   Restart Zigbee2MQTT. Use only one Frostbee converter.
+2. Set the Zigbee2MQTT host or container timezone, for example
+   `TZ=Europe/Warsaw`. In the device's **Settings (specific)**, choose
+   the options below. A short press fetches the latest settings and sources.
+3. Reuse the [Espressbee Home Assistant automation](home-assistant-forecast.yaml).
+   Include the configured weather entity in its list. Use hourly forecasts
+   in °C and mm. Run it manually once. It publishes on Home Assistant
+   startup and each hour to the shared broker. Each entity has its own
+   retained message on `espressbee/forecast/<weather_entity>`.
+
+| Option | Default | Behavior |
+|---|---|---|
+| `weather_entity` | Empty | Set to the exact entity, for example `weather.forecast_dom`. Clear to disable. |
+| `external_sensor` | Empty | IEEE address such as `0x00124b0012345678`. Clear to disable. |
+| `active_hours_start` | 06:00 | Inclusive local start. |
+| `active_hours_end` | 22:00 | Exclusive local end. Earlier end times span midnight. Equal times enable all-day operation. |
+| `clock_enabled` | `false` | Set true for a clock and minute draws during active hours. Set false to restore the date-only header and cancel the clock timer. |
+| `dark_mode` | Light | Set true for white on black or false for light. An omitted or invalid value preserves the last valid theme. |
+| `partial_refreshes_before_full` | 10 | Full refresh after this many successful partial draws. Zero disables the periodic full refresh. |
+
+The clock setting arrives with the existing dashboard exchange, normally
+within ten minutes during active hours. A short press can apply it sooner.
+With the clock off, the normal ten-minute schedule runs without clock
+wakeups. With it on, the display uses synchronized local time to draw
+at minute boundaries. A coincident regular cycle handles both updates.
+Minute-only draws update the header without sampling, changing history,
+reporting or requesting data. All partial draws count toward the full
+refresh limit. With the default limit, ten successful partial draws are
+followed by a full refresh on the next change.
+
+Quiet hours suppress regular draws. The device still takes local readings
+and requests outdoor values for new history slots. Theme changes apply on
+the next eligible draw. Startup, a manual refresh and OTA indicator changes
+can draw during quiet hours. An enabled clock resumes at the next active
+start. A manual draw during quiet hours leaves minute refreshes paused.
+The timer requires a valid Time reference.
+
+OTA suspends clock scheduling and shows a circular arrow and OTA label
+in the current theme with either header layout. The panel holds the rest
+of the frame during transfer. Cancellation or failure restores the selected
+layout and resumes scheduling when eligible. Reboot starts with a full
+refresh and waits for Time synchronization before scheduling minutes.
+
+### Forecast troubleshooting
+
+Check the retained topic, for example `espressbee/forecast/weather.forecast_dom`,
+on the same broker used by Zigbee2MQTT. The extension subscribes to
+`espressbee/forecast/+`. Verify that `published_at` is recent and the
+`forecast` array contains future hourly `datetime` values with explicit
+offsets. The extension rejects publications two hours old or more than one
+minute in the future. The five columns start at the next whole local hour
+and advance by two elapsed hours. Missing points retain their position.
+
+With Zigbee2MQTT debug logging enabled, press the application button.
+Look for `commandRequestForecast` and the matching `forecast` response.
+An empty row with `ttl: 0` means the entity is disabled, missing, expired
+or has no matching points. If the request is absent, check the device's
+connection and custom cluster registration. If the request arrives without
+a reply, check the extension log and broker subscription. If a populated
+reply arrives but the display stays blank, capture the transaction number,
+manufacturer code, payload length and Time response for comparison.
+
+Endpoint 1 uses cluster `0xfc71`, manufacturer `0xfff1`, commands 4/5
+for dashboard and 2/3 for forecast. Responses echo the request sequence.
+The dashboard request carries three capability bytes for theme, source
+tracking and clock support, each set to 1. The reply adds a four-byte
+entity ID after the theme byte (2 preserves the current theme) and a
+clock byte at offset 24 (0 off, 1 on). The firmware preserves the last
+clock setting for legacy replies and unknown values. Forecast requests
+retain their source tracking byte. Forecast replies add the entity ID and an
+absolute Zigbee UTC expiry to the legacy 37-byte payload. All integers
+are little-endian. The firmware also accepts the legacy 19, 20, 23 and
+24-byte dashboard and 37-byte forecast formats. Each unanswered request can
+retry once after two seconds, with a six-second exchange deadline.
+
+The row expires at the earlier of the first target hour and two hours
+after publication. A timeout preserves an unexpired row. A valid empty
+reply or a changed source clears it. Regular requests follow the local
+hour on existing sampling cycles. A button refresh leaves that phase intact.
+The first screen can precede Time synchronization and the first forecast
+reply. A missed startup exchange with no usable row retries on the next
+regular cycle. A valid empty reply keeps the normal hourly schedule.
+
+### Retained RAM
+
+Both WD images reserve `0x2003f800–0x2003ffff` for the dashboard. The
+build checks both linker maps and ELF RAM bounds. The history, settings,
+outdoor data and forecast have independent checksums at fixed offsets.
+The new source metadata follows the original records and is bound to the
+forecast checksum. The clock setting has its own checksum tied to the
+settings record. Compatible software resets and OTA preserve it. Cold boot
+starts empty. The forecast requires a fresh Time response before display
+so a restart cannot extend its deadline.
+
+The V2 outdoor record keeps the temperature timestamp at the old shared
+offset and appends the humidity timestamp at byte 1128. Its checksum covers
+both timestamps, the field mask and the settings checksum. A valid V1 cache
+migrates with the shared timestamp and stale flag applied to each available
+field. Older firmware rejects V2 and drops the outdoor cache on rollback.
+Other records keep their offsets and checksums.
 
 ### Rendering and previews
 
@@ -105,16 +245,15 @@ The [renderer](../app/src/weather_render.h) formats integers once, scales
 the bold numerals to their allotted boxes and draws packed monochrome
 [assets](../app/src/dashboard_assets.h) directly into requested columns.
 Normal polarity is the default. Setting the snapshot's `inverted` flag
-complements every output byte, including white space. There is no runtime
-setting. Only displayed changes, including polarity and quantized charge,
-invalidate a successful screen.
+complements every output byte, including white space. A theme change forces a full redraw.
 
 Run from the repository root with a C11 compiler. The optional directory
 argument writes binary PBMs from the actual panel source. ImageMagick
 converts these to the PNGs above. The host compares 16-column strips with
 13-column strips rendered in reverse order. This checks that the renderer
-can produce arbitrary columns. The controller still performs only full
-refreshes. These previews cannot verify physical refresh, contrast or sleep.
+can produce arbitrary columns. The controller uses partial updates between full refreshes. The driver
+restores both planes after sleep and sends the changed rectangle in
+eight-pixel source banks, with at least two banks and two gate lines. These previews cannot verify physical refresh, contrast or sleep.
 
 ```sh
 out=$(mktemp -d)
@@ -132,7 +271,7 @@ thunderstorms, wind, cloudy wind and exceptional conditions. Clear night
 is the only distinct night bitmap. The old moon's lower rows changed sides,
 breaking the crescent. The corrected 12-bit rows form a continuous lower
 arc opening toward the upper right. Bit 11 stays on the left for every icon.
-Only the unknown symbol appears in production.
+The unknown symbol marks an absent or unrecognized condition.
 
 ## Hardware validation
 
@@ -190,17 +329,55 @@ implementation uses the monochrome OTP protocol for the
 [UC8253C](https://github.com/WeActStudio/WeActStudio.EpaperModule/blob/496102666f7298b6910fa0ba3e33dcd5d3f01ebb/Doc/UC8253_Datasheet.pdf).
 Do not assume compatibility with red or different OTP panels. Partial updates
 require restoring the previous image after sleep and validating a forced
-temperature waveform. This build uses full refreshes only.
+temperature waveform. Verify partial refresh contrast on the installed panel.
 
 A 416 × 240 one-bit plane is 12,480 bytes. Each plane is rendered from the
-same snapshot in 26 strips of 480 bytes on the existing main stack. A
+same snapshot in 13 strips of 960 bytes on the existing main stack. A
 single-entry queue keeps the latest sample while the panel is occupied.
 The producer merges sensor and battery readings before queueing each copy.
 Startup queues a screen before enabling Zigbee, even if both reads fail.
 The main thread compares the formatted snapshot, including the stale flag,
-against the last successful screen. Joining or pressing the button with the
-same displayed values leaves the panel asleep. A reboot or any refresh
-failure invalidates the comparison and forces a full update on the next sample.
+against the last successful screen. New history slots, the first active cycle and short presses force a draw.
+A partial failure retries with a full refresh. A failed full update forces
+another full refresh on the next eligible draw.
+
+### Refresh cost
+
+The [WeAct sleep loop](https://github.com/WeActStudio/WeActStudio.EpaperModule/blob/496102666f7298b6910fa0ba3e33dcd5d3f01ebb/Example/EpaperModuleTest_RaspberryPi/main.c#L307)
+and [driver](https://github.com/WeActStudio/WeActStudio.EpaperModule/blob/496102666f7298b6910fa0ba3e33dcd5d3f01ebb/Example/EpaperModuleTest_RaspberryPi/epaper/epaper.c#L682)
+write both complete planes. UC8253C A0.6 R07h requires hardware reset on
+wake and R90h with PT_SCAN=1 scans gates outside the window too. As in the
+[Espressbee driver](https://github.com/qxtno/espressbee-display/tree/main/components/uc8253c),
+keep both planes initialized. No verified sequence guarantees safe use of
+uninitialized RAM outside the window.
+
+The second restoration pass now doubles as the old side of the comparison.
+Minute ticks compare only the clock area against newly rendered header pixels.
+Date, clock visibility and OTA transitions can scan the whole text header.
+Both restoration passes still render the entire old dashboard.
+
+| Host case | Strip render calls before → after | Image bytes either way | SPI writes before → after |
+|---|---|---:|---:|
+| Full | 52 → 26 | 24,960 | 65 → 39 |
+| Pressure 1000 → 1001 hPa | 105 → 40 | 24,993 | 77 → 51 |
+| Clock 08:36 → 08:37 | 105 → 26 full + 4 header | 24,996 | 77 → 51 |
+
+Counts include commands and register data in SPI writes. The partial windows
+are 11 and 12 columns by three banks respectively. For wider changes add one
+write per 32 columns of window width instead of per 16. The figures come from
+the algorithm and host SPI double. Panel latency, energy and physical bus
+transactions have not been measured. Two 480-byte stack strips became one
+960-byte stack strip and one 960-byte static comparison strip. No full frame
+is allocated. GCC stack reports put the panel update frame at 1048 bytes
+(previously 1040). Summing the main thread, display update, panel refresh,
+controller update and strip renderer frames gives 2816 bytes PROD and 2864
+DEV on the 4096-byte stack. These subtotals exclude deeper calls. Verify
+the high-water mark on hardware.
+
+Clean builds against the previous PR revision (`f4a9b113`) showed a net
+application payload change of +440 bytes PROD and +208 DEV. Static RAM
+changed by +896 bytes PROD and +1024 DEV. These totals include battery
+and outdoor cache changes.
 
 ADC setup failures are retried on the next
 scheduled or requested battery read. Display updates do not alter Zigbee
@@ -244,7 +421,8 @@ D/C low. No display interrupt is needed between updates.
 2. Boot without a coordinator. Check the first full refresh, landscape
    orientation, black text on white, negative temperatures and units.
    Compare against the reported values. Pair and repeat after a short press and
-   the 600-second cycle. Expect no flash for identical displayed values.
+   the 600-second cycle. Verify new history slots, then enable the clock
+   and check minute boundaries, quiet hours and clock removal.
    Change a reading past the displayed precision and verify one refresh.
    Check Zigbee reports during refresh. With an ADC read failure injected,
    verify the placeholder at boot and retention after a successful read.
@@ -262,7 +440,11 @@ D/C low. No display interrupt is needed between updates.
    operation. Restore wiring and verify recovery. Check pairing, battery and button
    behavior on TH separately.
 
-The earlier bench results cover the original wiring and full refresh.
-The dashboard, failure transitions and duplicate suppression still need
-hardware validation. Partial refresh, display sleep current, average device power,
-disconnected-panel behavior, real-device OTA and rollback remain unverified.
+The operator confirmed boot, pairing, local measurements, date synchronization,
+outdoor readings and dashboard rendering on snapshot `00d58530`. The
+forecast appeared at the next regular ten-minute refresh. Check startup
+timing with a retained forecast and verify the optional clock on hardware.
+Verify active and quiet hours, theme deferral, source
+changes, stale readings, gaps during a coordinator outage, and retained data
+after software reset. Check partial refresh contrast, display sleep current,
+average device power, OTA start and cancellation, and rollback on hardware.

@@ -17,8 +17,8 @@ void display_submit(struct weather values)
 
 void display_run(void)
 {
-	struct weather values;
-	struct display_state state = {0};
+	static struct weather values;
+	static struct display_state state = {0};
 
 	for (;;) {
 		if (k_msgq_get(&readings, &values, K_FOREVER) == 0) {

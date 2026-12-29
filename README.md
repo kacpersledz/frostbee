@@ -16,13 +16,12 @@ appears in the Zigbee Basic cluster, the build command and release filenames.
 | Sensor / Zephyr driver | SHT40 / SHT4X | BME280 / BME280 |
 | Temperature and relative humidity | Yes | Yes |
 | Local atmospheric pressure | No | Yes, in hPa |
-| Battery voltage and estimated charge | LiFePO4 | LiFePO4 |
+| Battery voltage and estimated charge | LiFePO4 | Li-ion |
 | Display support | None | WeAct UC8253C (wiring and full refresh confirmed by maintainer) |
 | OTA image type | `0x0001` | `0x0002` |
 | Build profiles | DEV and PROD | DEV and PROD |
 
-Neither model supports Li-ion or Li-Po charge
-estimation.
+The hardware target selects the battery curve at build time.
 
 For wiring, PCB details and bench checks, see the [TH guide](docs/FBE_TH_1.md)
 or [WD guide](docs/FBE_WD_1.md). For firmware, choose a [local build](#build)
@@ -46,7 +45,7 @@ the common 100 kHz I²C bus and the following connections.
 
 ### Battery Voltage Measurement
 
-Frostbee supports only **LiFePO4 1SxP** packs. Any number of parallel cells (for example, 1S1P or 1S2P) works without configuration. Parallel cells increase capacity while pack voltage stays at approximately 3.2 V nominal and up to 3.65 V fully charged, according to the cell specification.
+FBE_TH_1 uses **LiFePO4 1SxP** packs. Any number of parallel cells (for example, 1S1P or 1S2P) works without configuration. Parallel cells increase capacity while pack voltage stays at approximately 3.2 V nominal and up to 3.65 V fully charged, according to the cell specification.
 
 Use a protected pack with suitable overcharge, overdischarge and overcurrent protection. Check that the board power input accepts the entire pack voltage range, including full charge. The permanently connected 100 kΩ / 100 kΩ divider scales the ADC signal only:
 
@@ -61,7 +60,7 @@ BAT+ ─── R1 (100kΩ) ─── [P0.29/ADC] ─┬─── R2 (100kΩ) ─
 
 ### Estimated charge
 
-Both Zigbee battery attributes start at 0xFF (unknown) until a successful measurement. Voltage reports use 100 mV units. The firmware interpolates directly from measured pack millivolts using integer arithmetic, rounding down to half-percent units (0–200).
+Both Zigbee battery attributes start at 0xFF (unknown) until a successful measurement. Voltage reports use 100 mV units. The firmware interpolates directly from measured pack millivolts using integer arithmetic. FBE_WD_1 rounds to the nearest half percent using the [Li-ion curve](docs/FBE_WD_1.md#battery-and-power). FBE_TH_1 rounds down to half-percent units (0–200) using the following LiFePO4 curve.
 
 | Pack voltage (mV) | Estimated charge |
 | ---: | ---: |
@@ -79,11 +78,13 @@ The 3.45 V full-charge threshold reflects the resting voltage of a charged cell.
 | Measurement | Sampling interval |
 |---|---|
 | All environmental channels on the selected model | 600 s (10 min) |
-| Battery voltage and estimated charge | 64,800 s (18 h) |
+| Battery voltage and estimated charge | Both models 64,800 s (18 h) |
 
 Sampling and Zigbee reporting are separate. The coordinator configures
 bindings, change thresholds and reporting intervals. The Zigbee2MQTT
-converter requests a 600–3600 s reporting window for environmental data.
+converter requests a 600–3600 s reporting window for TH and 600 s for WD.
+WD draws a Polish date, optional local clock, indoor and outdoor measurements,
+five history plots and an hourly forecast. See the [WD dashboard and setup](docs/FBE_WD_1.md#dashboard).
 
 The main thread sleeps after initialization. The device normally polls its
 parent every 3,000 ms and keeps network state in ZBOSS NVRAM. PROD powers
@@ -108,7 +109,7 @@ button press during an outage requests an immediate burst without increasing tha
 backoff. Factory-new devices and factory-reset commissioning use the normal Zigbee
 flow and never enter outage recovery.
 
-Periodic sensor and battery alarms pause while the network is unavailable and resume
+WD keeps sampling locally and retains pending battery updates. TH periodic sensor and battery alarms pause while the network is unavailable and resume
 after a confirmed rejoin. If an OTA transfer is active when the parent disappears,
 the transfer is aborted and sleepy behavior is restored; a later OTA can be started
 normally. Dev USB logs distinguish callback queueing, trigger dispatch, and the later
@@ -169,6 +170,10 @@ The wrapper uses pristine west sysbuild for `nrf52840dongle/nrf52840`.
 Use dedicated output directories. Both images include the same
 `app/boards/partitions.dtsi`. Swap-by-move reserves a move page and
 a trailer page, leaving **450,560 bytes** for the signed image.
+The production Zigbee OTA file must be smaller than **300 KiB** for TH or
+**350 KiB** for WD. Both profiles check the signed slot capacity, image
+integrity, signature and complete SWD image. WD reserves the top 2 KiB
+of RAM in both the application and MCUboot.
 
 ### DEV and PROD profiles
 
@@ -252,6 +257,13 @@ openocd -f interface/stlink.cfg -f target/nrf52.cfg \
 
 For Zigbee2MQTT 2.13.0, enable `advanced.enable_external_js: true` in `configuration.yaml`, install the shared converter once for both models by copying [`frostbee.js`](zigbee2mqtt/frostbee.js) into the Zigbee2MQTT data directory's `external_converters/` subdirectory, and restart Zigbee2MQTT. See the integration guide for Docker and Home Assistant add-on instructions.
 
+For WD, also install [frostbee-display-extension.mjs](zigbee2mqtt/frostbee-display-extension.mjs)
+in `external_extensions/`. Update both files together and restart Zigbee2MQTT.
+Enable `clock_enabled` on WD for minute refreshes during active hours. The default is off.
+The [forecast automation](docs/home-assistant-forecast.yaml) uses the existing
+Espressbee MQTT topic. Set the WD device's `weather_entity` to the same entity
+and run the automation once. [WD setup and troubleshooting](docs/FBE_WD_1.md#zigbee2mqtt-and-forecast)
+
 ## OTA Updates
 
 All models use manufacturer `0x1234`, endpoint 10 and 64-byte blocks.
@@ -309,7 +321,7 @@ ota:
 Frostbee is a **Sleepy End Device (SED)** in normal runtime, so parent polling is intentionally sparse to save battery.
 During OTA this can make transfer look stalled (very small progress and huge ETA), even when packaging and headers are correct.
 
-Current app runtime switches to a temporary OTA transfer mode when download progress starts:
+TH switches to temporary OTA transfer mode at the first progress event. WD switches when the SDK accepts the transfer and shows the OTA indicator. Both models then
 
 - remain a sleepy end device and reduce the parent poll interval from 3000 ms to
   500 ms with runtime-safe ZBOSS poll controls
@@ -348,7 +360,7 @@ in the [TH guide](docs/FBE_TH_1.md#hardware-validation) or
    the OTA client on endpoint 10.
 2. Observe 600 s samples and configured reports for a full hour. Check
    short-button reporting. Test the five-second reset on a disposable pairing.
-3. Compare ADC voltage with a meter, check the LiFePO4 percentage and observe
+3. Compare ADC voltage with a meter, check the model-specific percentage and observe
    the 18-hour battery cycle. For current measurements use PROD with USB
    and the debugger disconnected. Include idle time, parent poll pulses
    and recovery after coordinator loss.

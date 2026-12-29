@@ -16,7 +16,7 @@ static int dc, reset, spi;
 static struct pin { int port, pin; } busy;
 static int64_t now;
 static int pulse, stuck, fail, n;
-static uint8_t commands[32], planes[2][12480];
+static uint8_t commands[32], planes[2][37440], window[7];
 static size_t used[2];
 
 static int64_t k_uptime_get(void) { return now; }
@@ -110,8 +110,10 @@ static int gpio_pin_set_dt(int *pin, int value)
 	return 0;
 }
 
+static unsigned transfers;
 static int spi_write_dt(int *bus, struct spi_buf_set *tx)
 {
+	transfers++;
 	struct spi_buf b = *tx->buffers;
 
 	assert(bus == &spi && !reset && tx->count == 1);
@@ -140,6 +142,17 @@ static int spi_write_dt(int *bus, struct spi_buf_set *tx)
 		assert(b.len == 2 && !memcmp(b.buf, "\x1f\x0d", 2));
 	} else if (op == 0x61) {
 		assert(b.len == 3 && !memcmp(b.buf, "\xf0\x01\xa0", 3));
+	} else if (op == 0x90) {
+		assert(b.len == 7 && b.buf[6] == 1);
+		assert(b.buf[0] % 8 == 0 && b.buf[1] % 8 == 7 && b.buf[1] < PANEL_HEIGHT);
+		assert(b.buf[1] - b.buf[0] >= 15);
+		memcpy(window, b.buf, sizeof(window));
+		assert((b.buf[2] * 256 + b.buf[3]) < (b.buf[4] * 256 + b.buf[5]));
+		assert(b.buf[4] * 256 + b.buf[5] < PANEL_WIDTH);
+	} else if (op == 0xe0 || op == 0xe5) {
+		assert(b.len == 1 && *b.buf == (op == 0xe0 ? 2 : 0x6e));
+	} else if (op == 0x50 && *b.buf == 0xd7) {
+		assert(b.len == 1);
 	} else {
 		assert(b.len == 1 && (op == 0x50 || op == 7));
 		assert(*b.buf == (op == 7 ? 0xa5 : 0x97));
@@ -154,7 +167,7 @@ static int run(struct screen *screen, int fault, int bad_opcode)
 	now = n = used[0] = used[1] = 0;
 	stuck = fault;
 	fail = bad_opcode;
-	int rc = panel_refresh(render_strip, screen);
+	int rc = panel_refresh(render_strip, screen, NULL, NULL, PANEL_WIDTH);
 	assert(!armed && !registered && released && !dc && !reset);
 	return rc;
 }
@@ -166,7 +179,7 @@ static int locked, battery_error, submissions, sensor_error, commits;
 static int16_t temperature = 2100;
 static struct weather queued;
 struct measurement_snapshot {
-	int16_t temperature, pressure;
+	int16_t temperature, pressure, pressure_tenths;
 	uint16_t humidity;
 	uint8_t battery_voltage, battery_percentage;
 };
@@ -184,9 +197,26 @@ static int commit_sensor_values(const struct measurement_snapshot *s)
 	commits++;
 	return 0;
 }
+static int reads, report_error, reports;
+static bool factory_reset_active;
+#include "intervals.h"
+typedef int zb_ret_t;
+static int delay_ms, alarm_error, retries;
+#define RET_OK 0
+#define ZB_MILLISECONDS_TO_BEACON_INTERVAL_CEIL(ms) (ms)
+#define ZB_SCHEDULE_APP_ALARM(fn, arg, delay) (delay_ms = (delay), alarm_error)
+#define dashboard_sample_due(ms) assert((ms) == delay_ms)
+#define k_work_reschedule(work, delay) retries++
+static int commit_battery_values(uint8_t voltage, uint8_t percentage)
+{
+	assert(voltage == 32 && percentage == 150);
+	reports++;
+	return report_error;
+}
 static int read_battery_once(uint8_t *voltage, uint8_t *charge)
 {
 	assert(locked);
+	reads++;
 	*voltage = 32;
 	*charge = battery_error ? 0 : 150;
 	return battery_error;
@@ -197,9 +227,13 @@ void display_submit(struct weather values)
 	queued = values;
 	submissions++;
 }
+static bool zigbee_network_ready = true, recovery_active, ota_in_progress;
+#define atomic_get(p) (*(p))
 #define FROSTBEE_DISPLAY
 #define LOG_ERR(...) ((void)0)
+void dashboard_startup(struct weather *w) { display_submit(*w); }
 #include "startup.h"
+static void display_latest(void) { display_submit(latest); }
 
 static void test_battery_failure(void)
 {
@@ -208,19 +242,58 @@ static void test_battery_failure(void)
 	assert(submissions == 1 && queued.environment == ENV_VALID && queued.temperature == 2100);
 	assert(queued.battery == BATTERY_UNAVAILABLE);
 	battery_error = 0;
+	pack.due = 0;
 	display_startup();
 	assert(queued.battery == 150);
+	/* A first join consumes the startup pair even if the BME280 fails. */
+	sensor_error = -EIO;
+	assert(sensor_report() == -EIO);
+	assert(reads == 2 && reports == 1 && !pack.pending);
+	reports = sensor_error = 0;
+	remember_battery(32, 150);
 	battery_error = -EIO;
+	now = pack.due;
 	temperature = 2102;
 	display_startup();
 	assert(queued.temperature == 2102 && queued.battery == 150);
+	assert(reads == 3 && pack.pending);
+	int64_t due = pack.due;
+	assert(due - now == 64800000 && !schedule_sensor() && delay_ms == 600000);
+	now = due - 30000;
+	alarm_error = -1;
+	assert(schedule_sensor() && retries == 1 && pack.due == due);
+	alarm_error = 0;
+	now += 1000;
+	assert(!schedule_sensor() && delay_ms == 29000 && pack.due == due);
+	remember_battery(32, 150);
+	assert(pack.due == due);
+	recovery_active = true;
+	battery_error = 0;
+	sensor_error = -EIO;
+	sensor_report();
+	assert(reads == 3 && !reports);
+	now = due;
+	sensor_report();
+	assert(reads == 4 && !reports && pack.pending);
+	recovery_active = false;
+	ota_in_progress = true;
+	now = pack.due;
+	sensor_report();
+	assert(reads == 5 && !reports);
+	ota_in_progress = false;
+	report_error = -EIO;
+	flush_battery();
+	assert(pack.pending && reports == 1);
+	report_error = 0;
+	flush_battery();
+	assert(!pack.pending && reports == 2 && reads == 5);
 }
 
 static void expect_update(struct display_state *state, bool refresh)
 {
 	n = used[0] = used[1] = 0;
 	assert(display_update(state, queued) == 0);
-	assert(n == (refresh ? 9 : 0));
+	assert(n == (refresh ? (state->partial_count ? 16 : 9) : 0));
 }
 
 static void test_environment(void)
@@ -230,6 +303,7 @@ static void test_environment(void)
 	latest = (struct weather){.battery = BATTERY_UNAVAILABLE};
 	sensor_error = -EIO;
 	battery_error = 0;
+	pack.due = 0;
 	submissions = 0;
 	fail = -1;
 	display_startup();
@@ -271,23 +345,81 @@ static void test_environment(void)
 	display_latest();
 	expect_update(&state, true);
 	assert(!memcmp(&state.visible, &good, sizeof(good)));
+	recovery_active = true;
+	assert(sensor_report() == 0);
+	recovery_active = false;
 	assert(commits == 2);
 }
 
 #include "dashboard_preview.h"
+
+static void test_clock_refresh(void)
+{
+	struct weather w = {.date = {1, 28, 10}, .minute = 8 * 60 + 35, .limit = 2};
+	struct display_state state = {0};
+	n = used[0] = used[1] = 0;
+	fail = -1;
+	assert(!display_update(&state, w) && n == 9 && !state.visible.clock[0]);
+	n = used[0] = used[1] = 0;
+	w.minute++;
+	assert(!display_update(&state, w) && !n);
+	w.clock_enabled = true;
+	assert(!display_update(&state, w) && n == 16 && state.partial_count == 1);
+	assert(!strcmp(state.visible.clock, "08:36"));
+	n = used[0] = used[1] = 0;
+	transfers = 0;
+	w.minute++;
+	w.header_only = true;
+	w.battery = 180;
+	assert(!display_update(&state, w) && n == 16 && state.partial_count == 2);
+	assert(!state.visible.charge_width);
+	unsigned first = window[2] * 256 + window[3];
+	unsigned end = window[4] * 256 + window[5] + 1;
+	unsigned banks = (window[1] + 1 - window[0]) / 8;
+	assert(end - first == 12 && banks == 3 && transfers == 51);
+	assert(first > 40 && end <= 80 && end - first <= 16 && window[0] >= 216);
+	assert(used[1] == PANEL_WIDTH * COLUMN_BYTES + (end - first) * banks);
+	uint8_t strip[16 * COLUMN_BYTES];
+	render_strip(&state.visible, first, end - first, strip);
+	for (unsigned x = 0; x < end - first; x++)
+		assert(!memcmp(planes[1] + PANEL_WIDTH * COLUMN_BYTES + x * banks,
+			       strip + x * COLUMN_BYTES + window[0] / 8, banks));
+	n = used[0] = used[1] = 0;
+	w.minute++;
+	assert(!display_update(&state, w) && n == 9 && !state.partial_count);
+	n = used[0] = used[1] = 0;
+	w.ota = true;
+	assert(!display_update(&state, w) && state.visible.ota);
+	n = used[0] = used[1] = 0;
+	w.ota = false;
+	w.header_only = true;
+	w.minute += 5;
+	assert(!display_update(&state, w) && !state.visible.ota);
+	assert(!strcmp(state.visible.clock, "08:43"));
+	n = used[0] = used[1] = 0;
+	w.limit = 0;
+	w.date.day++;
+	assert(!display_update(&state, w) && n == 16);
+	assert(window[4] * 256 + window[5] > 88);
+	n = used[0] = used[1] = 0;
+	w.clock_enabled = false;
+	assert(!display_update(&state, w) && !state.visible.clock[0]);
+}
 
 int main(int argc, char **argv)
 {
 	test_battery_failure();
 	test_environment();
 	test_dashboard(argc > 1 ? argv[1] : NULL);
+	test_clock_refresh();
 	struct screen s;
 	format_screen(&s, (struct weather){-5, 9999, 1013, 151, ENV_VALID, false});
 	assert(!strcmp(s.temperature, "-0.1"));
 	assert(!strcmp(s.humidity, "100"));
 	assert(!strcmp(s.pressure, "1013"));
 	assert(s.charge_width == 18);
-	assert(run(&s, 0, -1) == 0);
+	transfers = 0;
+	assert(run(&s, 0, -1) == 0 && transfers == 39);
 	assert(n == 9 && !memcmp(commands, "\x00\x61\x50\x10\x13\x04\x12\x02\x07", 9));
 	assert(used[0] == 12480 && used[1] == 12480);
 	assert(!memcmp(planes[0], planes[1], 12480));
@@ -341,8 +473,11 @@ int main(int argc, char **argv)
 	n = used[0] = used[1] = 0;
 	assert(!display_update(&state, w) && n == 9);
 	n = used[0] = used[1] = 0;
+	transfers = 0;
 	w.pressure++;
-	assert(!display_update(&state, w) && n == 9);
+	w.limit = 1;
+	assert(!display_update(&state, w) && n == 16);
+	assert(transfers == 51 && used[1] == 12480 + 33);
 	n = used[0] = used[1] = 0;
 	w.battery = 0;
 	assert(!display_update(&state, w) && n == 9);
@@ -352,4 +487,27 @@ int main(int argc, char **argv)
 	state = (struct display_state){0};
 	n = used[0] = used[1] = 0;
 	assert(!display_update(&state, w) && n == 9);
+	struct screen before_ota = state.visible;
+	w.ota = true;
+	w.inverted = false;
+	w.temperature = 2200;
+	n = used[0] = used[1] = 0;
+	assert(!display_update(&state, w) && n == 16);
+	assert(state.visible.ota && state.visible.inverted);
+	assert(!strcmp(state.visible.temperature, before_ota.temperature));
+	n = used[0] = used[1] = 0;
+	assert(!display_update(&state, w) && !n);
+	w.ota = false;
+	w.header_only = true;
+	assert(!display_update(&state, w) && n == 9);
+	assert(!memcmp(&state.visible, &before_ota, sizeof(before_ota)));
+	w.header_only = false;
+	n = used[0] = used[1] = 0;
+	assert(!display_update(&state, w) && n == 9 && !state.visible.inverted);
+	n = used[0] = used[1] = 0;
+	w.temperature++;
+	transfers = 0;
+	w.pressure++;
+	fail = 0x91;
+	assert(!display_update(&state, w) && state.valid && !state.partial_count);
 }

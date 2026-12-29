@@ -30,6 +30,12 @@ int main(void)
 {
 	test_filter();
 	assert(calculate_pct_from_lookup(INT32_MIN) == 0);
+#ifdef FROSTBEE_DISPLAY
+	const int mv[] = {3249,3250,3262,3263,3500,3650,3700,3701,3750,3800,3900,3905,4000,4100,4101};
+	const int expected[] = {0,0,0,1,10,20,40,41,70,100,140,142,170,200,200};
+	for (unsigned i = 0; i < sizeof(mv) / sizeof(*mv); i++)
+		assert(calculate_pct_from_lookup(mv[i]) == expected[i]);
+#else
 	assert(calculate_pct_from_lookup(2799) == 0);
 	assert(calculate_pct_from_lookup(2800) == 0);
 	assert(calculate_pct_from_lookup(2801) == 0);
@@ -46,6 +52,7 @@ int main(void)
 	assert(calculate_pct_from_lookup(3450) == 200);
 	assert(calculate_pct_from_lookup(3451) == 200);
 	assert(calculate_pct_from_lookup(3650) == 200);
+#endif
 	assert(calculate_pct_from_lookup(INT32_MAX) == 200);
 
 	int previous = 0;
