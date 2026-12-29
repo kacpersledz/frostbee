@@ -355,9 +355,37 @@ static void test_entity_and_stale(void)
 	assert(saved->outside.value.temperature_outside == 0x1234);
 	assert(saved->outside.received == 1000);
 	assert(decode_dashboard(saved, reply_partial, sizeof(reply_partial), 2200, &fresh));
-	assert(fresh == 1 && !saved->outside.stale);
+	assert(fresh == 1 && saved->outside.stale == OUTSIDE_HUMIDITY);
 	assert(saved->outside.received == 2200);
 	assert(saved->outside.value.temperature_outside == (int16_t)0xc350);
+	assert(saved->humidity_received == 1000 && saved->outside.value.available == 3);
+	seal(saved);
+	restore(saved, true);
+	assert(saved->outside.stale == 2 && saved->humidity_received == 1000);
+	expire_data(saved, 87400);
+	assert(saved->outside.value.available == 1 && !saved->outside.stale);
+	uint8_t rh[sizeof(reply_fresh)];
+	memcpy(rh, reply_fresh, sizeof(rh));
+	rh[0] = 2;
+	assert(decode_dashboard(saved, rh, sizeof(rh), 87500, &fresh));
+	assert(fresh == 2 && saved->outside.stale == 1);
+	expire_data(saved, 88600);
+	assert(saved->outside.value.available == 2 && !saved->outside.stale);
+	seal(saved);
+	saved->humidity_received++;
+	restore(saved, true);
+	assert(!saved->outside.value.available);
+	assert(decode_dashboard(saved, reply_fresh, sizeof(reply_fresh), 1000, &fresh));
+	saved->outside.stale = 1;
+	saved->outside_crc = CHECKSUM(saved, outside, 0x57444f01);
+	restore(saved, true);
+	assert(saved->humidity_received == 1000 && saved->outside.stale == 3);
+	assert(saved->outside_crc != CHECKSUM(saved, outside, 0x57444f01));
+	rh[0] = 3;
+	rh[3] = rh[4] = 0xff;
+	assert(decode_dashboard(saved, rh, sizeof(rh), 1600, &fresh));
+	assert(fresh == 1 && saved->outside.stale == 2 && saved->humidity_received == 1000);
+	assert(saved->outside.value.humidity_outside == 10000);
 	/* Changing the configured sensor discards the old snapshot entirely. */
 	assert(decode_dashboard(saved, reply_other_source, sizeof(reply_other_source), 2800, &fresh));
 	assert(!fresh && !saved->outside.stale);
@@ -403,6 +431,24 @@ static void test_entity_and_stale(void)
 	dashboard_reply(24, 3, 6, 1, 9);
 	assert(!saved->outside.stale && cycle.fresh);
 	assert(draws == before + 2);
+	cycle.forecast_due = utc() + 7200;
+	for (int mask = 1; mask <= 2; mask++) {
+		seconds += SLOT_SECONDS;
+		dashboard_cycle(&local, false);
+		dashboard_reply(24, mask, 6, 1, 9);
+		unsigned bits = saved->history.valid[saved->history.newest];
+		assert(((bits >> OUT_TEMP) & 3) == (unsigned)mask);
+		assert(saved->outside.stale == (3 ^ mask));
+	}
+	dashboard_cycle(&local, false);
+	timeout(cycle.alarm_id);
+	timeout(cycle.alarm_id);
+	assert(saved->outside.stale == 3);
+	dashboard_cycle(&local, false);
+	dashboard_reply(24, 3, 0, 1, 9);
+	assert(!saved->outside.value.available && !saved->outside.stale);
+	for (int i = 0; i < SLOTS; i++)
+		assert(!(saved->history.valid[i] & ((1 << OUT_TEMP) | (1 << OUT_RH))));
 }
 
 static void fire_minute(void)

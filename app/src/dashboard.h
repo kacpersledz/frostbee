@@ -14,7 +14,7 @@ struct settings {
 struct outside_cache {
 	outside_t value;
 	uint32_t received;
-	bool stale;
+	uint8_t stale; /* OUTSIDE_* mask, same offset as legacy bool */
 };
 
 struct forecast_cache {
@@ -39,6 +39,7 @@ struct retained {
 	/* Keep the original settings record and checksum readable on rollback. */
 	uint8_t clock_enabled;
 	uint32_t clock_crc;
+	uint32_t humidity_received;
 };
 
 _Static_assert(offsetof(struct retained, history_crc) == 544, "history CRC ABI");
@@ -52,6 +53,7 @@ _Static_assert(offsetof(struct retained, forecast_crc) == 1108, "forecast CRC AB
 _Static_assert(offsetof(struct retained, entity_crc) == 1116, "entity CRC ABI");
 _Static_assert(offsetof(struct retained, clock_enabled) == 1120, "clock ABI");
 _Static_assert(offsetof(struct retained, clock_crc) == 1124, "clock CRC ABI");
+_Static_assert(offsetof(struct retained, humidity_received) == 1128, "humidity ABI");
 _Static_assert(sizeof(struct retained) <= 2048, "retained capacity");
 
 #define DEFAULT_SETTINGS ((struct settings){.start = 360, .end = 1320, .limit = 10})
@@ -110,6 +112,7 @@ static inline bool decode_forecast(struct forecast_cache *cache, const uint8_t *
 static inline void clear_outside(struct retained *r)
 {
 	r->outside = (struct outside_cache){0};
+	r->humidity_received = 0;
 	for (unsigned i = 0; i < SLOTS; i++)
 		r->history.valid[i] &= ~((1 << OUT_TEMP) | (1 << OUT_RH));
 }
@@ -157,12 +160,16 @@ static inline bool decode_dashboard(struct retained *r, const uint8_t *p, size_t
 		value.available &= ~OUTSIDE_TEMPERATURE;
 	if (value.humidity_outside > 10000)
 		value.available &= ~OUTSIDE_HUMIDITY;
-	if (!s.source || (source_changed && !value.available))
-		r->outside = (struct outside_cache){0};
-	else if (value.available)
-		r->outside = (struct outside_cache){.value = value, .received = now};
-	else
-		r->outside.stale = r->outside.value.available != 0;
+	if (value.available & OUTSIDE_TEMPERATURE) {
+		r->outside.value.temperature_outside = value.temperature_outside;
+		r->outside.received = now;
+	}
+	if (value.available & OUTSIDE_HUMIDITY) {
+		r->outside.value.humidity_outside = value.humidity_outside;
+		r->humidity_received = now;
+	}
+	r->outside.value.available |= value.available;
+	r->outside.stale = r->outside.value.available & ~value.available;
 	*fresh = value.available;
 	return true;
 }
@@ -179,10 +186,16 @@ static inline void expire_data(struct retained *r, uint32_t now)
 		return;
 	if (!forecast_valid(&r->forecast, now))
 		r->forecast = (struct forecast_cache){0};
-	if (!r->outside.received && r->outside.value.available)
-		r->outside.received = now;
-	if (r->outside.received > now || now - r->outside.received >= SLOTS * SLOT_SECONDS)
-		r->outside = (struct outside_cache){0};
+	uint32_t *received[] = {&r->outside.received, &r->humidity_received};
+	for (unsigned i = 0; i < 2; i++) {
+		if (!(r->outside.value.available & (1u << i)))
+			continue;
+		if (!*received[i])
+			*received[i] = now;
+		if (*received[i] > now || now - *received[i] >= SLOTS * SLOT_SECONDS)
+			r->outside.value.available &= ~(1u << i);
+	}
+	r->outside.stale &= r->outside.value.available;
 }
 
 static inline uint32_t record_crc(const void *data, size_t len, uint32_t version)
@@ -199,11 +212,18 @@ static inline uint32_t record_crc(const void *data, size_t len, uint32_t version
 
 #define CHECKSUM(r, field, version) record_crc(&(r)->field, sizeof((r)->field), version)
 
+/* V1 firmware rejects V2 rather than reading a mask as a bool. */
+static inline uint32_t outside_checksum(struct retained *r)
+{
+	uint32_t seed = CHECKSUM(r, humidity_received, 0x57444f02);
+	return CHECKSUM(r, outside, seed ^ r->settings_crc);
+}
+
 static inline void seal(struct retained *r)
 {
 	r->history_crc = CHECKSUM(r, history, HISTORY_VERSION);
 	r->settings_crc = CHECKSUM(r, settings, 0x57445302);
-	r->outside_crc = CHECKSUM(r, outside, 0x57444f01);
+	r->outside_crc = outside_checksum(r);
 	r->forecast_crc = CHECKSUM(r, forecast, 0x57444602);
 	r->entity_crc = CHECKSUM(r, entity, r->forecast_crc ^ 0x57444501);
 	r->clock_crc = CHECKSUM(r, clock_enabled, r->settings_crc ^ 0x57444301);
@@ -225,9 +245,17 @@ static inline void restore(struct retained *r, bool software_reset)
 		r->clock_enabled = 0;
 		clear_outside(r);
 	}
-	if (r->outside_crc != CHECKSUM(r, outside, 0x57444f01) || r->outside.value.available > 3 ||
-	    !r->settings.source)
+	bool valid = r->outside_crc == outside_checksum(r);
+	if (!valid && r->outside_crc == CHECKSUM(r, outside, 0x57444f01) && r->outside.stale <= 1) {
+		r->humidity_received = r->outside.received;
+		r->outside.stale = r->outside.stale ? r->outside.value.available : 0;
+		valid = true;
+	}
+	if (!valid || r->outside.value.available > 3 || !r->settings.source ||
+	    (r->outside.stale & ~r->outside.value.available)) {
 		r->outside = (struct outside_cache){0};
+		r->humidity_received = 0;
+	}
 	if (r->forecast_crc != CHECKSUM(r, forecast, 0x57444602) ||
 	    r->entity_crc != CHECKSUM(r, entity, r->forecast_crc ^ 0x57444501)) {
 		r->forecast = (struct forecast_cache){0};

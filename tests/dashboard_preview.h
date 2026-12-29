@@ -149,13 +149,16 @@ static void test_populated(const char *dir)
 	chart_prepare(&w.charts, &h);
 	const forecast_t forecast = w.forecast;
 	const char *names[] = {"normal", "dark", "long-date", "ota", "ota-dark", "no-forecast",
-			       "stale-outside", "clock", "clock-dark"};
+			       "stale-outside", "clock", "clock-dark", "stale-temp", "stale-rh",
+			       "battery-full", "battery-half", "battery-empty", "battery-unknown"};
 	uint8_t frame[PANEL_WIDTH * COLUMN_BYTES], previous[sizeof(frame)];
 	for (unsigned i = 0; i < sizeof(names) / sizeof(*names); i++) {
 		w.inverted = i == 1 || i == 4 || i == 8;
 		w.clock_enabled = i >= 7;
 		w.ota = i == 3 || i == 4;
-		w.outside_stale = i == 6;
+		w.outside_stale = i == 6 ? 3 : i == 9 ? 1 : i == 10 ? 2 : 0;
+		if (i >= 11)
+			w.battery = (uint8_t[]){200, 100, 0, BATTERY_UNAVAILABLE}[i - 11];
 		if (i >= 2)
 			w.date = (calendar_date_t){1, 28, 10};
 		w.forecast = i == 5 || i == 6 ? (forecast_t){0} : forecast;
@@ -173,8 +176,10 @@ static void test_populated(const char *dir)
 			for (int x = 0; x < PANEL_WIDTH; x++)
 				assert(!memcmp(frame + x * COLUMN_BYTES, previous + x * COLUMN_BYTES,
 					       COLUMN_BYTES - 3));
-		if (i == 6)
-			expect_sprite(frame, 294, 86, hourglass, false);
+		if (w.outside_stale & 1)
+			expect_sprite(frame, 297, 112, hourglass, false);
+		if (w.outside_stale & 2)
+			expect_sprite(frame, 297, 147, hourglass, false);
 		if (i == 5)
 			expect_sprite(frame, 27, 31, hour_missing, false);
 		preview(dir, names[i], frame, PANEL_HEIGHT);

@@ -4,7 +4,7 @@ External converter for Frostbee sensor to make it a "supported" device in Zigbee
 Install only one converter. Both `frostbee.js` (primary) and `frostbee.mjs`
 include FBE_TH_1 and FBE_WD_1. WD adds measured pressure in hPa with a
 600 s reporting interval and 1 hPa change threshold. Its battery
-percentage currently assumes LiFePO4. The hardware observations below
+percentage uses Li-ion while TH uses LiFePO4. The hardware observations below
 apply to TH.
 
 Use the [shared OTA index](../README.md#z2m-automatic-ota-configuration)
@@ -179,7 +179,7 @@ If temperature/humidity work but battery doesn't show:
 1. Check ZCL Power Configuration cluster is bound
 2. In Z2M device page → "Clusters" → ensure `genPowerCfg` is listed
 3. Force a reading: Briefly press the P0.31 application button (not RST/nRESET)
-4. Wait for the next battery update (every 18 hours for TH or 24 hours for WD)
+4. Wait for the next battery update (every 18 hours for either model)
 
 ### Configure or Interview changes the supported-device state
 

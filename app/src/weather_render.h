@@ -10,9 +10,10 @@
 #include "dashboard_assets.h"
 
 struct screen {
+	uint8_t outside_stale;
 	char temperature[7], humidity[4], pressure[6];
 	uint8_t charge_width;
-	bool stale, inverted, outside_stale, ota;
+	bool stale, inverted, ota;
 	char clock[6];
 	char outside_temp[8], outside_rh[4], date[48];
 	forecast_t forecast;
@@ -452,6 +453,19 @@ static void header(struct strip *f, const struct screen *s)
 	}
 }
 
+/* Only the top three banks can change on a preserved-frame update. */
+static void render_header(const void *context, unsigned x, unsigned count, uint8_t *out)
+{
+	const struct screen *s = context;
+	struct strip strip = {x, x + count, out};
+
+	memset(out, 0xff, count * COLUMN_BYTES);
+	header(&strip, s);
+	if (s->inverted)
+		for (unsigned i = 0; i < count * COLUMN_BYTES; i++)
+			out[i] = ~out[i];
+}
+
 static void render_strip(const void *context, unsigned x, unsigned count, uint8_t *out)
 {
 	const struct screen *s = context;
@@ -463,8 +477,10 @@ static void render_strip(const void *context, unsigned x, unsigned count, uint8_
 		sprite(f, 94, 86, hourglass);
 		sprite(f, 321, 177, hourglass);
 	}
-	if (s->outside_stale)
-		sprite(f, 294, 86, hourglass);
+	if (s->outside_stale & OUTSIDE_TEMPERATURE)
+		sprite(f, 297, 112, hourglass);
+	if (s->outside_stale & OUTSIDE_HUMIDITY)
+		sprite(f, 297, 147, hourglass);
 	header(f, s);
 	sprite(f, 376, 4, battery_icon);
 	if (s->charge_width == BATTERY_UNAVAILABLE)
@@ -520,10 +536,16 @@ static int display_update(struct display_state *state, struct weather values)
 	}
 	bool partial = state->valid && state->visible.inverted == next.inverted &&
 		       (!values.limit || state->partial_count < values.limit);
-	int rc = panel_refresh(render_strip, &next, partial ? &state->visible : NULL);
+	bool preserved = values.ota || values.header_only;
+	bool clock_only = preserved && !next.ota && !state->visible.ota &&
+			  next.clock[0] && state->visible.clock[0] &&
+			  !strcmp(next.date, state->visible.date);
+	int rc = panel_refresh(render_strip, &next, partial ? &state->visible : NULL,
+			       preserved ? render_header : NULL,
+			       clock_only ? 88 : preserved ? 376 : PANEL_WIDTH);
 	if (partial && rc < 0) {
 		partial = false;
-		rc = panel_refresh(render_strip, &next, NULL);
+		rc = panel_refresh(render_strip, &next, NULL, NULL, PANEL_WIDTH);
 	}
 
 	/* Even a shutdown failure can leave a different image on the glass. */

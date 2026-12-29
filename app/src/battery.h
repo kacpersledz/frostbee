@@ -20,15 +20,20 @@ static inline int32_t filtered_adc(const int16_t samples[5])
 	return (sum - low - high) / 3;
 }
 
-/* LiFePO4 1SxP pack voltage in mV and Zigbee half-percent units. */
+/* Model-specific pack voltage in mV and Zigbee half-percent units. */
 static inline uint8_t calculate_pct_from_lookup(int32_t mv)
 {
 	static const struct {
 		int32_t mv;
 		uint8_t pct;
 	} curve[] = {
+#ifdef FROSTBEE_DISPLAY
+		{3250, 0}, {3500, 10}, {3650, 20}, {3700, 40}, {3750, 70},
+		{3800, 100}, {3900, 140}, {4000, 170}, {4100, 200},
+#else
 		{2800, 0}, {3000, 20}, {3200, 60},
 		{3300, 100}, {3400, 180}, {3450, 200},
+#endif
 	};
 
 	if (mv <= curve[0].mv) {
@@ -40,7 +45,11 @@ static inline uint8_t calculate_pct_from_lookup(int32_t mv)
 			int32_t span = curve[i].mv - curve[i - 1].mv;
 			int32_t rise = curve[i].pct - curve[i - 1].pct;
 
-			return curve[i - 1].pct + rise * (mv - curve[i - 1].mv) / span;
+			int32_t delta = rise * (mv - curve[i - 1].mv);
+#ifdef FROSTBEE_DISPLAY
+			delta += span / 2;
+#endif
+			return curve[i - 1].pct + delta / span;
 		}
 	}
 

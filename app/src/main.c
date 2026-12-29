@@ -55,11 +55,7 @@ BUILD_ASSERT(IS_ENABLED(CONFIG_BME280) != IS_ENABLED(CONFIG_SHT4X));
 BUILD_ASSERT(CONFIG_ZIGBEE_FOTA_IMAGE_TYPE == (IS_ENABLED(CONFIG_BME280) ? 2 : 1));
 
 #define SENSOR_READ_INTERVAL_S   600
-#ifdef FROSTBEE_DISPLAY
-#define BATTERY_READ_INTERVAL_S  86400
-#else
 #define BATTERY_READ_INTERVAL_S  64800
-#endif
 #define SED_LONG_POLL_MS       3000
 #define OTA_LONG_POLL_MS         500
 
@@ -632,6 +628,47 @@ static int commit_measurement_snapshot(const struct measurement_snapshot *values
 /* After startup only Zigbee writes this snapshot. The display receives copies. */
 static struct weather latest = { .battery = BATTERY_UNAVAILABLE };
 
+/* ZBOSS owns this after display startup. Only regular reads advance due. */
+static struct {
+	int64_t due;
+	uint8_t voltage, percentage;
+	bool pending;
+} pack;
+
+static void remember_battery(uint8_t voltage, uint8_t percentage)
+{
+	pack.voltage = voltage;
+	pack.percentage = percentage;
+	pack.pending = true;
+	weather_battery(&latest, percentage);
+}
+
+static void flush_battery(void)
+{
+	if (pack.pending && !ota_in_progress && atomic_get(&zigbee_network_ready) &&
+	    !atomic_get(&recovery_active) && !atomic_get(&factory_reset_active) &&
+	    !commit_battery_values(pack.voltage, pack.percentage))
+		pack.pending = false;
+}
+
+static void sample_battery(void)
+{
+	int64_t now = k_uptime_get();
+	uint8_t voltage, percentage;
+
+	if (now < pack.due)
+		return;
+	if (!pack.due)
+		pack.due = now;
+	do {
+		pack.due += BATTERY_READ_INTERVAL_S * 1000;
+	} while (pack.due <= now);
+	if (!read_battery_once(&voltage, &percentage))
+		remember_battery(voltage, percentage);
+	else
+		LOG_ERR("Battery measurement failed");
+}
+
 static void record_environment(int result, const struct measurement_snapshot *sample)
 {
 	if (result != 0) {
@@ -653,9 +690,7 @@ static void display_startup(void)
 
 	k_mutex_lock(&sensor_mutex, K_FOREVER);
 	record_environment(read_sensor_once(&sample), &sample);
-	if (read_battery_once(&sample.battery_voltage, &sample.battery_percentage) == 0) {
-		weather_battery(&latest, sample.battery_percentage);
-	}
+	sample_battery();
 	k_mutex_unlock(&sensor_mutex);
 	dashboard_startup(&latest);
 }
@@ -670,6 +705,8 @@ static int sensor_report(void)
 	ret = read_sensor_once(&sample);
 #ifdef FROSTBEE_DISPLAY
 	record_environment(ret, &sample);
+	sample_battery();
+	flush_battery();
 #endif
 	if (ret < 0) {
 		LOG_ERR("Sensor read failed: %d", ret);
@@ -684,6 +721,7 @@ static int sensor_report(void)
 	return ret;
 }
 
+#ifndef FROSTBEE_DISPLAY
 static int battery_report(void)
 {
 	zb_uint8_t voltage;
@@ -695,9 +733,6 @@ static int battery_report(void)
 	if (ret < 0) {
 		LOG_ERR("Battery read failed: %d", ret);
 	} else {
-#ifdef FROSTBEE_DISPLAY
-		weather_battery(&latest, percentage);
-#endif
 		ret = commit_battery_values(voltage, percentage);
 	}
 	k_mutex_unlock(&sensor_mutex);
@@ -710,6 +745,7 @@ static void measurement_update(void)
 	(void)battery_report();
 }
 
+#endif
 static void button_report_log_counters(void)
 {
 	uint32_t accounted = button_report.completed +
@@ -878,7 +914,7 @@ static bool button_report_begin(void)
 #ifdef FROSTBEE_DISPLAY
 	record_environment(sensor_ret, &button_report.values);
 	if (!battery_ret) {
-		weather_battery(&latest, button_report.values.battery_percentage);
+		remember_battery(button_report.values.battery_voltage, button_report.values.battery_percentage);
 	}
 	dashboard_cycle(&latest, true);
 #endif
@@ -903,6 +939,9 @@ static bool button_report_begin(void)
 		button_report_log_counters();
 		return false;
 	}
+#ifdef FROSTBEE_DISPLAY
+	pack.pending = false;
+#endif
 	k_mutex_unlock(&sensor_mutex);
 
 	send_ret = button_report_submit_frame(BUTTON_REPORT_FRAME_TEMPERATURE);
@@ -949,11 +988,21 @@ static void sensor_periodic(zb_bufid_t bufid);
 
 static zb_ret_t schedule_sensor(void)
 {
+#ifdef FROSTBEE_DISPLAY
+	/* Anchor all local wakes to startup, including across alarm replacement. */
+	int64_t now = k_uptime_get();
+	int32_t delay = 1;
+	if (pack.due > now)
+		delay = (pack.due - now - 1) % (SENSOR_READ_INTERVAL_S * 1000) + 1;
+	zb_ret_t ret = ZB_SCHEDULE_APP_ALARM(sensor_periodic, 0,
+		ZB_MILLISECONDS_TO_BEACON_INTERVAL_CEIL(delay));
+	if (ret == RET_OK)
+		dashboard_sample_due(delay);
+	else
+		k_work_reschedule(&periodic_rearm_work, K_MSEC(RECOVERY_QUEUE_RETRY_MS));
+#else
 	zb_ret_t ret = ZB_SCHEDULE_APP_ALARM(sensor_periodic, 0,
 		(zb_time_t)SENSOR_READ_INTERVAL_S * ZB_MILLISECONDS_TO_BEACON_INTERVAL(1000));
-#ifdef FROSTBEE_DISPLAY
-	if (ret == RET_OK)
-		dashboard_sample_due(SENSOR_READ_INTERVAL_S * 1000);
 #endif
 	return ret;
 }
@@ -985,6 +1034,7 @@ static void sensor_periodic(zb_bufid_t bufid)
 #endif
 }
 
+#ifndef FROSTBEE_DISPLAY
 static void battery_periodic(zb_bufid_t bufid)
 {
 	ARG_UNUSED(bufid);
@@ -998,6 +1048,8 @@ static void battery_periodic(zb_bufid_t bufid)
 			      (zb_time_t)BATTERY_READ_INTERVAL_S *
 			      ZB_MILLISECONDS_TO_BEACON_INTERVAL(1000));
 }
+
+#endif
 
 #if DT_NODE_EXISTS(RESET_BUTTON_NODE)
 static void do_factory_reset(zb_uint8_t param)
@@ -1019,7 +1071,9 @@ static void do_factory_reset(zb_uint8_t param)
 	dashboard_cancel();
 #endif
 	(void)ZB_SCHEDULE_APP_ALARM_CANCEL(sensor_periodic, 0);
+#ifndef FROSTBEE_DISPLAY
 	(void)ZB_SCHEDULE_APP_ALARM_CANCEL(battery_periodic, 0);
+#endif
 	k_work_cancel_delayable(&periodic_rearm_work);
 	zb_bdb_reset_via_local_action(param);
 }
@@ -1158,7 +1212,11 @@ K_TIMER_DEFINE(trial_timer, trial_timeout, NULL);
 static void check_trial(zb_uint8_t param)
 {
 	struct measurement_snapshot sample;
+#ifdef FROSTBEE_DISPLAY
+	uint8_t voltage = pack.voltage, percentage = pack.percentage;
+#else
 	zb_uint8_t voltage, percentage;
+#endif
 
 	if (atomic_get(&running_image_confirmed)) {
 		return;
@@ -1169,7 +1227,9 @@ static void check_trial(zb_uint8_t param)
 		     sample.temperature >= FROSTBEE_TEMP_MIN_VALUE &&
 		     sample.temperature <= FROSTBEE_TEMP_MAX_VALUE &&
 		     sample.humidity <= FROSTBEE_HUM_MAX_VALUE &&
+#ifndef FROSTBEE_DISPLAY
 		     read_battery_once(&voltage, &percentage) == 0 &&
+#endif
 		     voltage != 0 && percentage <= 200;
 	k_mutex_unlock(&sensor_mutex);
 
@@ -1256,8 +1316,13 @@ static void set_ota_poll_mode(bool enabled)
 #ifdef FROSTBEE_DISPLAY
 	if (enabled != ota_in_progress)
 		dashboard_ota(enabled);
+	bool completed = ota_in_progress && !enabled;
 #endif
 	ota_in_progress = enabled;
+#ifdef FROSTBEE_DISPLAY
+	if (completed)
+		flush_battery();
+#endif
 	zb_zdo_pim_set_long_poll_interval(interval);
 	LOG_INF("OTA poll mode: enabled=%d interval=%ums", enabled, interval);
 }
@@ -1273,10 +1338,12 @@ static void cancel_periodic_alarms(void)
 	if (ret != RET_OK && ret != RET_NOT_FOUND) {
 		LOG_WRN("Sensor alarm cancel failed: %d", ret);
 	}
+#ifndef FROSTBEE_DISPLAY
 	ret = ZB_SCHEDULE_APP_ALARM_CANCEL(battery_periodic, 0);
 	if (ret != RET_OK && ret != RET_NOT_FOUND) {
 		LOG_WRN("Battery alarm cancel failed: %d", ret);
 	}
+#endif
 	k_work_cancel_delayable(&periodic_rearm_work);
 }
 
@@ -1290,6 +1357,12 @@ static void periodic_rearm_retry(zb_bufid_t bufid)
 
 static void schedule_periodic_alarms(void)
 {
+#ifdef FROSTBEE_DISPLAY
+	if (atomic_get(&factory_reset_active))
+		return;
+	(void)ZB_SCHEDULE_APP_ALARM_CANCEL(sensor_periodic, 0);
+	(void)schedule_sensor();
+#else
 	zb_ret_t sensor_ret;
 	zb_ret_t battery_ret;
 
@@ -1316,6 +1389,7 @@ static void schedule_periodic_alarms(void)
 		sensor_ret, battery_ret, periodic_rearm_retries,
 		RECOVERY_QUEUE_RETRY_MS);
 	k_work_reschedule(&periodic_rearm_work, K_MSEC(RECOVERY_QUEUE_RETRY_MS));
+#endif
 }
 
 static void periodic_rearm_work_handler(struct k_work *work)
@@ -1323,9 +1397,14 @@ static void periodic_rearm_work_handler(struct k_work *work)
 	zb_ret_t ret;
 
 	ARG_UNUSED(work);
+#ifdef FROSTBEE_DISPLAY
+	if (atomic_get(&factory_reset_active))
+		return;
+#else
 	if (!atomic_get(&zigbee_network_ready) || atomic_get(&recovery_active)) {
 		return;
 	}
+#endif
 
 	ret = zigbee_schedule_callback(periodic_rearm_retry, 0);
 	if (ret != RET_OK) {
@@ -1549,7 +1628,9 @@ static bool recovery_signal_success(zb_ret_t status)
 
 static void network_ready_after_signal(zb_zdo_app_signal_type_t sig)
 {
+#ifndef FROSTBEE_DISPLAY
 	bool recovery_was_active = atomic_get(&recovery_active);
+#endif
 
 	recovery_end("network ready");
 	atomic_set(&factory_reset_active, 0);
@@ -1559,16 +1640,16 @@ static void network_ready_after_signal(zb_zdo_app_signal_type_t sig)
 	set_ota_poll_mode(false);
 	LOG_INF("Zigbee joined/rejoined (signal=%d), sensor=%us battery=%us", sig,
 		SENSOR_READ_INTERVAL_S, BATTERY_READ_INTERVAL_S);
+#ifdef FROSTBEE_DISPLAY
+	(void)sensor_report();
+	dashboard_cycle(&latest, false);
+#else
 	if (recovery_was_active) {
 		(void)sensor_report();
-#ifndef FROSTBEE_DISPLAY
 		(void)battery_report();
-#endif
 	} else {
 		measurement_update();
 	}
-#ifdef FROSTBEE_DISPLAY
-	dashboard_cycle(&latest, false);
 #endif
 	schedule_periodic_alarms();
 }
@@ -1614,6 +1695,9 @@ void zboss_signal_handler(zb_bufid_t bufid)
 
 	switch (sig) {
 	case ZB_ZDO_SIGNAL_SKIP_STARTUP:
+#ifdef FROSTBEE_DISPLAY
+		schedule_periodic_alarms();
+#endif
 		default_ret = zigbee_default_signal_handler(bufid);
 		if (!atomic_get(&running_image_confirmed) &&
 		    (status != RET_OK || default_ret != RET_OK ||

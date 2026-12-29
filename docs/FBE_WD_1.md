@@ -29,9 +29,25 @@ ADC, application button and LED.
 
 ## Battery and power
 
-WD temporarily uses the [LiFePO4 divider and charge curve](../README.md#battery-voltage-measurement).
-**The percentage is invalid for Li-ion and Li-Po cells**, including recovered
-phone batteries. Power consumption has not been measured on WD.
+WD uses the [same ADC divider](../README.md#battery-voltage-measurement)
+and a build-time [Espressbee Li-ion curve](https://github.com/qxtno/espressbee-display/blob/main/main/battery.h).
+Interpolation uses the original millivolts and rounds to the nearest Zigbee
+half percent, rounding ties up. Voltage reporting separately rounds to 100 mV.
+
+| mV | ≤3250 | 3500 | 3650 | 3700 | 3750 | 3800 | 3900 | 4000 | ≥4100 |
+|---|---|---|---|---|---|---|---|---|---|
+| Charge | 0% | 5% | 10% | 20% | 35% | 50% | 70% | 85% | 100% |
+
+[Full](dashboard/battery-full.png) · [Half](dashboard/battery-half.png) ·
+[Empty](dashboard/battery-empty.png) · [Unknown](dashboard/battery-unknown.png)
+
+Startup samples once for the screen, trial health check and first Zigbee
+update. The 10-minute local wake checks a monotonic 18-hour deadline during
+pairing, outages, recovery, quiet hours and OTA. Button reads leave that
+deadline unchanged. The latest valid pair stays pending until the Zigbee
+attributes can be committed together. Quiet hours suppress periodic draws.
+The OTA header keeps the visible gauge until the next normal draw.
+Power consumption still requires hardware validation.
 
 ## Sampling and reporting
 
@@ -71,7 +87,7 @@ the date between the clock and battery. Long dates use the smaller bitmap
 font. Zigbee Time supplies the local time, timezone and daylight-saving
 transitions at startup, at the first active cycle of each day and on a
 short press. A failed read keeps the previous reference and retries on
-the next cycle. Battery measurements run every 24 hours, at startup and
+the next cycle. Battery measurements run every 18 hours, at startup and
 on a short press.
 
 [Clock enabled](dashboard/clock.png) · [Clock in dark mode](dashboard/clock-dark.png) ·
@@ -83,10 +99,12 @@ The five plots use 48 half-hour slots. Gaps mark missing samples. The pressure
 plot shows the shared timeline from −24h to “teraz” and a 24-hour change
 when both endpoints are available. Local history continues during coordinator
 outages and OTA if the clock is synchronized. A source change clears only
-the two outdoor series. An unanswered request or a configured sensor with
-no usable values keeps the last outdoor snapshot for up to 24 hours with
-an hourglass. Only fresh values enter the history. Clearing the address
-removes both the snapshot and the outdoor series.
+the two outdoor series. A missing or invalid field keeps its own last value with an
+hourglass for up to 24 hours from its last valid reception. A timeout affects
+both fields. Only fresh values enter each history series. Changing or clearing
+the address removes both cached values and the outdoor series.
+
+[Stale temperature](dashboard/stale-temp.png) · [Stale humidity](dashboard/stale-rh.png)
 
 [Missing local sample](dashboard/missing.png) ·
 [Low battery and negative temperature](dashboard/low.png) ·
@@ -214,6 +232,13 @@ settings record. Compatible software resets and OTA preserve it. Cold boot
 starts empty. The forecast requires a fresh Time response before display
 so a restart cannot extend its deadline.
 
+The V2 outdoor record keeps the temperature timestamp at the old shared
+offset and appends the humidity timestamp at byte 1128. Its checksum covers
+both timestamps, the field mask and the settings checksum. A valid V1 cache
+migrates with the shared timestamp and stale flag applied to each available
+field. Older firmware rejects V2 and drops the outdoor cache on rollback.
+Other records keep their offsets and checksums.
+
 ### Rendering and previews
 
 The [renderer](../app/src/weather_render.h) formats integers once, scales
@@ -307,7 +332,7 @@ require restoring the previous image after sleep and validating a forced
 temperature waveform. Verify partial refresh contrast on the installed panel.
 
 A 416 × 240 one-bit plane is 12,480 bytes. Each plane is rendered from the
-same snapshot in 26 strips of 480 bytes on the existing main stack. A
+same snapshot in 13 strips of 960 bytes on the existing main stack. A
 single-entry queue keeps the latest sample while the panel is occupied.
 The producer merges sensor and battery readings before queueing each copy.
 Startup queues a screen before enabling Zigbee, even if both reads fail.
@@ -315,6 +340,44 @@ The main thread compares the formatted snapshot, including the stale flag,
 against the last successful screen. New history slots, the first active cycle and short presses force a draw.
 A partial failure retries with a full refresh. A failed full update forces
 another full refresh on the next eligible draw.
+
+### Refresh cost
+
+The [WeAct sleep loop](https://github.com/WeActStudio/WeActStudio.EpaperModule/blob/496102666f7298b6910fa0ba3e33dcd5d3f01ebb/Example/EpaperModuleTest_RaspberryPi/main.c#L307)
+and [driver](https://github.com/WeActStudio/WeActStudio.EpaperModule/blob/496102666f7298b6910fa0ba3e33dcd5d3f01ebb/Example/EpaperModuleTest_RaspberryPi/epaper/epaper.c#L682)
+write both complete planes. UC8253C A0.6 R07h requires hardware reset on
+wake and R90h with PT_SCAN=1 scans gates outside the window too. As in the
+[Espressbee driver](https://github.com/qxtno/espressbee-display/tree/main/components/uc8253c),
+keep both planes initialized. No verified sequence guarantees safe use of
+uninitialized RAM outside the window.
+
+The second restoration pass now doubles as the old side of the comparison.
+Minute ticks compare only the clock area against newly rendered header pixels.
+Date, clock visibility and OTA transitions can scan the whole text header.
+Both restoration passes still render the entire old dashboard.
+
+| Host case | Strip render calls before → after | Image bytes either way | SPI writes before → after |
+|---|---|---:|---:|
+| Full | 52 → 26 | 24,960 | 65 → 39 |
+| Pressure 1000 → 1001 hPa | 105 → 40 | 24,993 | 77 → 51 |
+| Clock 08:36 → 08:37 | 105 → 26 full + 4 header | 24,996 | 77 → 51 |
+
+Counts include commands and register data in SPI writes. The partial windows
+are 11 and 12 columns by three banks respectively. For wider changes add one
+write per 32 columns of window width instead of per 16. The figures come from
+the algorithm and host SPI double. Panel latency, energy and physical bus
+transactions have not been measured. Two 480-byte stack strips became one
+960-byte stack strip and one 960-byte static comparison strip. No full frame
+is allocated. GCC stack reports put the panel update frame at 1048 bytes
+(previously 1040). Summing the main thread, display update, panel refresh,
+controller update and strip renderer frames gives 2816 bytes PROD and 2864
+DEV on the 4096-byte stack. These subtotals exclude deeper calls. Verify
+the high-water mark on hardware.
+
+Clean builds against the previous PR revision (`f4a9b113`) showed a net
+application payload change of +440 bytes PROD and +208 DEV. Static RAM
+changed by +896 bytes PROD and +1024 DEV. These totals include battery
+and outdoor cache changes.
 
 ADC setup failures are retried on the next
 scheduled or requested battery read. Display updates do not alter Zigbee

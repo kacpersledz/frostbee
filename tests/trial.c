@@ -35,7 +35,7 @@ enum { ADC_READY = 1, ADC_SETUP, SENSOR_READY, BUTTON_INIT, FOTA_INIT, NO_FAILUR
 static int running_image_confirmed, resets, writes, accepted, now, init_step, fail;
 static bool armed;
 static int sensor_error, adc_error, write_error, readback;
-static int temp, humidity, voltage = 32;
+static int temp, humidity, test_voltage = 32;
 static jmp_buf done;
 #define atomic_get(p) (*(p))
 #define atomic_set(p,v) (*(p) = (v))
@@ -106,12 +106,18 @@ static int channel_get(int channel, struct sensor_value *v)
 	return channel == SENSOR_CHAN_PRESS ? pressure_error : 0;
 }
 
+#ifdef FROSTBEE_DISPLAY
+#define schedule_periodic_alarms() ((void)0)
+struct test_pack { uint8_t voltage, percentage; };
+#define pack ((struct test_pack){adc_error ? 0 : test_voltage, 100})
+#else
 static int read_battery_once(uint8_t *v, uint8_t *pct)
 {
-	*v = voltage;
+	*v = test_voltage;
 	*pct = 100;
 	return adc_error;
 }
+#endif
 
 #define main startup
 #include "startup.h"
@@ -204,7 +210,7 @@ int main(void)
 #endif
 	sensor_error = -1; reject(0); sensor_error = 0;
 	adc_error = -1; reject(0); adc_error = 0;
-	voltage = 0; reject(0); voltage = 32;
+	test_voltage = 0; reject(0); test_voltage = 32;
 	humidity = 10001; reject(0); humidity = 10000;
 	temp = INT16_MIN; reject(0); temp = -4000;
 	now = 60000; reject(0); now = 59999;

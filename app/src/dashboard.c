@@ -19,7 +19,8 @@ static struct {
 	uint8_t pending, sequence[REQUEST_COUNT], alarm_id;
 	uint8_t minute_id;
 	bool minute_armed, ota, source_known;
-	bool retry, manual, sync, active, morning, fresh, startup, was_active;
+	bool retry, manual, sync, active, morning, startup, was_active;
+	uint8_t fresh;
 } cycle = {.period = -1, .sync = true};
 
 static time_t uptime(void)
@@ -137,17 +138,16 @@ static void finish(void)
 			    saved->history.last_slot != now / SLOT_SECONDS * SLOT_SECONDS);
 
 	if (cycle.pending & BIT(OUTSIDE))
-		saved->outside.stale = saved->outside.value.available != 0;
+		saved->outside.stale = saved->outside.value.available;
 	/* A missed startup exchange gets another chance on the next regular cycle.
 	 * An explicit empty reply still follows the normal hourly schedule. */
 	if (cycle.startup && (cycle.pending & BIT(FORECAST)) && !forecast_valid(&saved->forecast, now))
 		cycle.forecast_due = 0;
-	if (now)
-		history_record(&saved->history, now, w->environment == ENV_VALID ? &local : NULL,
-			       cycle.fresh ? saved->outside.value : (outside_t){0});
-	else if (cycle.fresh)
-		saved->outside.received = 0;
 	expire_data(saved, now);
+	outside_t out = saved->outside.value;
+	out.available &= cycle.fresh;
+	if (now)
+		history_record(&saved->history, now, w->environment == ENV_VALID ? &local : NULL, out);
 	seal(saved);
 	if (daytime() || cycle.manual)
 		submit(slot || cycle.morning || cycle.manual);
@@ -286,7 +286,7 @@ void dashboard_local(struct weather *values)
 		history_record(&saved->history, now, values->environment == ENV_VALID ? &local : NULL,
 			       (outside_t){0});
 	if (!cycle.ota)
-		saved->outside.stale = saved->outside.value.available != 0;
+		saved->outside.stale = saved->outside.value.available;
 	expire_data(saved, now);
 	seal(saved);
 	if (!cycle.ota && daytime())
@@ -373,7 +373,7 @@ static zb_uint8_t response(zb_bufid_t buf)
 		uint32_t old_entity = saved->entity;
 		if (!decode_dashboard(saved, p, len, utc(), &fresh))
 			goto consumed;
-		cycle.fresh = fresh != 0;
+		cycle.fresh = fresh;
 		cycle.source_known = len >= 23;
 		if (old_entity != saved->entity && !(cycle.pending & BIT(FORECAST)) && saved->entity)
 			cycle.forecast_due = 0;

@@ -110,8 +110,10 @@ static int gpio_pin_set_dt(int *pin, int value)
 	return 0;
 }
 
+static unsigned transfers;
 static int spi_write_dt(int *bus, struct spi_buf_set *tx)
 {
+	transfers++;
 	struct spi_buf b = *tx->buffers;
 
 	assert(bus == &spi && !reset && tx->count == 1);
@@ -165,7 +167,7 @@ static int run(struct screen *screen, int fault, int bad_opcode)
 	now = n = used[0] = used[1] = 0;
 	stuck = fault;
 	fail = bad_opcode;
-	int rc = panel_refresh(render_strip, screen, NULL);
+	int rc = panel_refresh(render_strip, screen, NULL, NULL, PANEL_WIDTH);
 	assert(!armed && !registered && released && !dc && !reset);
 	return rc;
 }
@@ -195,9 +197,26 @@ static int commit_sensor_values(const struct measurement_snapshot *s)
 	commits++;
 	return 0;
 }
+static int reads, report_error, reports;
+static bool factory_reset_active;
+#include "intervals.h"
+typedef int zb_ret_t;
+static int delay_ms, alarm_error, retries;
+#define RET_OK 0
+#define ZB_MILLISECONDS_TO_BEACON_INTERVAL_CEIL(ms) (ms)
+#define ZB_SCHEDULE_APP_ALARM(fn, arg, delay) (delay_ms = (delay), alarm_error)
+#define dashboard_sample_due(ms) assert((ms) == delay_ms)
+#define k_work_reschedule(work, delay) retries++
+static int commit_battery_values(uint8_t voltage, uint8_t percentage)
+{
+	assert(voltage == 32 && percentage == 150);
+	reports++;
+	return report_error;
+}
 static int read_battery_once(uint8_t *voltage, uint8_t *charge)
 {
 	assert(locked);
+	reads++;
 	*voltage = 32;
 	*charge = battery_error ? 0 : 150;
 	return battery_error;
@@ -223,12 +242,51 @@ static void test_battery_failure(void)
 	assert(submissions == 1 && queued.environment == ENV_VALID && queued.temperature == 2100);
 	assert(queued.battery == BATTERY_UNAVAILABLE);
 	battery_error = 0;
+	pack.due = 0;
 	display_startup();
 	assert(queued.battery == 150);
+	/* A first join consumes the startup pair even if the BME280 fails. */
+	sensor_error = -EIO;
+	assert(sensor_report() == -EIO);
+	assert(reads == 2 && reports == 1 && !pack.pending);
+	reports = sensor_error = 0;
+	remember_battery(32, 150);
 	battery_error = -EIO;
+	now = pack.due;
 	temperature = 2102;
 	display_startup();
 	assert(queued.temperature == 2102 && queued.battery == 150);
+	assert(reads == 3 && pack.pending);
+	int64_t due = pack.due;
+	assert(due - now == 64800000 && !schedule_sensor() && delay_ms == 600000);
+	now = due - 30000;
+	alarm_error = -1;
+	assert(schedule_sensor() && retries == 1 && pack.due == due);
+	alarm_error = 0;
+	now += 1000;
+	assert(!schedule_sensor() && delay_ms == 29000 && pack.due == due);
+	remember_battery(32, 150);
+	assert(pack.due == due);
+	recovery_active = true;
+	battery_error = 0;
+	sensor_error = -EIO;
+	sensor_report();
+	assert(reads == 3 && !reports);
+	now = due;
+	sensor_report();
+	assert(reads == 4 && !reports && pack.pending);
+	recovery_active = false;
+	ota_in_progress = true;
+	now = pack.due;
+	sensor_report();
+	assert(reads == 5 && !reports);
+	ota_in_progress = false;
+	report_error = -EIO;
+	flush_battery();
+	assert(pack.pending && reports == 1);
+	report_error = 0;
+	flush_battery();
+	assert(!pack.pending && reports == 2 && reads == 5);
 }
 
 static void expect_update(struct display_state *state, bool refresh)
@@ -245,6 +303,7 @@ static void test_environment(void)
 	latest = (struct weather){.battery = BATTERY_UNAVAILABLE};
 	sensor_error = -EIO;
 	battery_error = 0;
+	pack.due = 0;
 	submissions = 0;
 	fail = -1;
 	display_startup();
@@ -308,6 +367,7 @@ static void test_clock_refresh(void)
 	assert(!display_update(&state, w) && n == 16 && state.partial_count == 1);
 	assert(!strcmp(state.visible.clock, "08:36"));
 	n = used[0] = used[1] = 0;
+	transfers = 0;
 	w.minute++;
 	w.header_only = true;
 	w.battery = 180;
@@ -316,6 +376,7 @@ static void test_clock_refresh(void)
 	unsigned first = window[2] * 256 + window[3];
 	unsigned end = window[4] * 256 + window[5] + 1;
 	unsigned banks = (window[1] + 1 - window[0]) / 8;
+	assert(end - first == 12 && banks == 3 && transfers == 51);
 	assert(first > 40 && end <= 80 && end - first <= 16 && window[0] >= 216);
 	assert(used[1] == PANEL_WIDTH * COLUMN_BYTES + (end - first) * banks);
 	uint8_t strip[16 * COLUMN_BYTES];
@@ -336,6 +397,11 @@ static void test_clock_refresh(void)
 	assert(!display_update(&state, w) && !state.visible.ota);
 	assert(!strcmp(state.visible.clock, "08:43"));
 	n = used[0] = used[1] = 0;
+	w.limit = 0;
+	w.date.day++;
+	assert(!display_update(&state, w) && n == 16);
+	assert(window[4] * 256 + window[5] > 88);
+	n = used[0] = used[1] = 0;
 	w.clock_enabled = false;
 	assert(!display_update(&state, w) && !state.visible.clock[0]);
 }
@@ -352,7 +418,8 @@ int main(int argc, char **argv)
 	assert(!strcmp(s.humidity, "100"));
 	assert(!strcmp(s.pressure, "1013"));
 	assert(s.charge_width == 18);
-	assert(run(&s, 0, -1) == 0);
+	transfers = 0;
+	assert(run(&s, 0, -1) == 0 && transfers == 39);
 	assert(n == 9 && !memcmp(commands, "\x00\x61\x50\x10\x13\x04\x12\x02\x07", 9));
 	assert(used[0] == 12480 && used[1] == 12480);
 	assert(!memcmp(planes[0], planes[1], 12480));
@@ -406,9 +473,11 @@ int main(int argc, char **argv)
 	n = used[0] = used[1] = 0;
 	assert(!display_update(&state, w) && n == 9);
 	n = used[0] = used[1] = 0;
+	transfers = 0;
 	w.pressure++;
 	w.limit = 1;
 	assert(!display_update(&state, w) && n == 16);
+	assert(transfers == 51 && used[1] == 12480 + 33);
 	n = used[0] = used[1] = 0;
 	w.battery = 0;
 	assert(!display_update(&state, w) && n == 9);
@@ -437,6 +506,7 @@ int main(int argc, char **argv)
 	assert(!display_update(&state, w) && n == 9 && !state.visible.inverted);
 	n = used[0] = used[1] = 0;
 	w.temperature++;
+	transfers = 0;
 	w.pressure++;
 	fail = 0x91;
 	assert(!display_update(&state, w) && state.valid && !state.partial_count);

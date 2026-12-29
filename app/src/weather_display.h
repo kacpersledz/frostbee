@@ -17,7 +17,8 @@ struct weather {
 	uint8_t battery;     /* half % */
 	uint8_t environment; /* enum environment_state, shared by all three channels */
 	bool inverted;
-	bool force, outside_stale, ota, clock_enabled, header_only;
+	uint8_t outside_stale;
+	bool force, ota, clock_enabled, header_only;
 	uint16_t minute;
 	uint16_t limit;
 	int16_t pressure_tenths;
