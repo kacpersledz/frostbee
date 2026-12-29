@@ -35,6 +35,15 @@ jobs:
           npm install --prefix z2m --no-audit --no-fund zigbee-herdsman-converters@26.90.0 zigbee-herdsman@10.10.0
           node z2m/converter.mjs "$RUNNER_TEMP/forecast.bin" ${{ matrix.model }}
           sh repo/tests/dashboard.sh "$RUNNER_TEMP/forecast.bin"
+      - if: matrix.model == 'FBE_WD_2'
+        run: |
+          python3 repo/tests/ssd1683_fast.py
+          cc -std=c11 -Wall -Wextra -Werror repo/tests/ssd1683_read.c -o "$RUNNER_TEMP/ssd1683_read"
+          "$RUNNER_TEMP/ssd1683_read"
+          mkdir broker
+          cp repo/tests/mqtt.mjs repo/zigbee2mqtt/frostbee-display-extension.mjs broker/
+          npm install --prefix broker --ignore-scripts --no-audit --no-fund aedes@0.51.3 mqtt@5.15.2
+          timeout 20 node broker/mqtt.mjs
       - run: python3 repo/tests/package_release.py
       - run: repo/scripts/setup
       - run: repo/scripts/build dev build ${{ matrix.model }}

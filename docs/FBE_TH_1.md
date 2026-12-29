@@ -27,7 +27,23 @@ includes the footprint library and license information.
 Follow the [shared pin assignments](../README.md#shared-hardware) for the
 ADC, application button and status LED. Use a protected LiFePO4 1SxP pack
 and the [specified divider](../README.md#battery-voltage-measurement).
-The charge estimate assumes the LiFePO4 discharge curve.
+
+## Battery and power
+
+FBE_TH_1 uses **LiFePO4 1SxP** packs. Any number of parallel cells (for example, 1S1P or 1S2P) works without configuration. Parallel cells increase capacity while pack voltage stays at approximately 3.2 V nominal and up to 3.65 V fully charged, according to the cell specification.
+
+FBE_TH_1 rounds down to half-percent units (0–200) using the following LiFePO4 curve.
+
+| Pack voltage (mV) | Estimated charge |
+| ---: | ---: |
+| ≤ 2800 | 0% |
+| 3000 | 10% |
+| 3200 | 30% |
+| 3300 | 50% |
+| 3400 | 90% |
+| ≥ 3450 | 100% |
+
+The 3.45 V full-charge threshold reflects the resting voltage of a charged cell. LiFePO4 voltage changes little across much of the discharge cycle. Load, temperature and rest time can shift the estimate considerably. The 2.80 V empty indication gives an early warning near the steep discharge knee. It does not disconnect the load or replace cell protection.
 
 ## Historical measurements
 
@@ -49,5 +65,5 @@ for factors affecting other networks.
 2. Compare both sensor readings against a nearby reference. A short press
    should deliver both readings plus battery voltage and percentage.
 3. For an existing installation, verify that a newer TH image of type
-   `0x0001` uses the original signing key. Test rejection of a WD offer
-   (`0x0002`) on a spare device running the updated client.
+   `0x0001` uses the original signing key. Test rejection of both WD types
+   (`0x0002` and `0x0003`) on a spare device running the updated client.

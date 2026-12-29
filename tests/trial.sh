@@ -16,6 +16,7 @@ sed -n '/case ZB_ZDO_SIGNAL_SKIP_STARTUP:/,/break;/p' app/src/main.c > "$tmp/ski
 for type in 1 2 3; do
     flags=""
     if [ "$type" != 1 ]; then flags="-DCONFIG_BME280=1 -DFROSTBEE_DISPLAY"; fi
+    if [ "$type" = 3 ]; then flags="$flags -DFROSTBEE_SSD1683"; fi
     cc -std=c11 -Wall -Werror -I"$tmp" -DCONFIG_ZIGBEE_FOTA=1 $flags \
         -DCONFIG_ZIGBEE_FOTA_IMAGE_TYPE="$type" tests/trial.c -o "$tmp/test"
     for other in 1 2 3; do

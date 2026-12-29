@@ -1,4 +1,9 @@
-# Issue 72 qualification
+# Frostbee qualification
+
+The maintainer successfully tested PROD on both [WD_1](docs/FBE_WD_1.md)
+and [WD_2](docs/FBE_WD_2.md) with the shared GPIO mapping. Physical WD OTA,
+rollback and power measurements remain outstanding. Repeat the checks below
+for each model using its own OTA image type and battery curve.
 
 Use a spare dongle. Branch artifacts are for nonproduction tests only.
 Run `sh tests/battery.sh` and `sh tests/trial.sh` from the checkout.
@@ -30,22 +35,22 @@ It does not model torn writes inside a flash operation or target CC310.
 
 1. Use the README build commands and a spare device. Check that the two
    prod `size.txt` files have matching key hashes and increasing versions.
-   From `build-prod`, run the README ST-Link command on the complete HEX.
-   Mass erase destroys credentials. Verify MBR handoff and 0.9.6 startup.
+   From `build-<model>-prod`, run the README ST-Link command on the complete HEX.
+   Mass erase destroys credentials. Verify MBR handoff and baseline startup.
    Check dev USB logging separately, then reinstall prod for the OTA tests.
    No USB console should appear in prod or during bootloader execution.
 2. Commission factory-new, then test saved credentials, legacy joining,
    coordinator outage, rejoin, short reporting and five-second reset.
-   Check SHT40 and battery calibration, HA/ZHA and Zigbee2MQTT reports,
+   Check SHT40 (TH) or BME280 (WD) and battery calibration, HA/ZHA and Zigbee2MQTT reports,
    600/64800 s alarms, 3000/500 ms polls and report suspension.
-3. Offer the `build-next/*.zigbee` file through an isolated coordinator's
+3. Offer the `build-<model>-prod-next/*.zigbee` file through an isolated coordinator's
    local OTA index. After download, take the coordinator offline for trial
    startup. Verify local confirmation before 60 s and persistence across
-   a reset after 65 s. Restore the coordinator and check version 0.9.7,
+   a reset after 65 s. Restore the coordinator and check the new version,
    credentials and reporting. Check that a second transfer receives BUSY
    before confirmation.
-4. Reinstall 0.9.6 and repeat the upgrade. Disconnect the sensor before
-   trial measurements. Check reset and revert to 0.9.6, then restore the
+4. Reinstall the baseline and repeat the upgrade. Disconnect the sensor before
+   trial measurements. Check reset and revert to the baseline, then restore the
    sensor and reboot. Test power cuts during swap and revert. An unconfirmed
    image reverts on reset. A stalled CPU or masked interrupts can prevent
    the software timeout, so be prepared to power-cycle or recover over SWD.
@@ -71,7 +76,7 @@ The add-on's ZIGBEE_HAVE_SERIAL interface must remain linked for the
 archive's dump calls. It does not initialize UART with both async serial
 and binary logging off. Prod disables the Zephyr serial and USB stacks.
 
-## Measurements and evidence
+## Historical TH measurements and evidence (issue 72)
 
 All counts are bytes. Programmed flash counts populated HEX addresses
 including the 2816-byte MBR, excluding gaps. Static app RAM includes

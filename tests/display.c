@@ -308,7 +308,6 @@ int main(int argc, char **argv)
 	test_dashboard(argc > 1 ? argv[1] : NULL);
 	struct weather w = {-4000, 10000, 1100, 5, ENV_VALID, false};
 	struct display_state state = {0};
-	w.limit = 10;
 	w.clock_enabled = true;
 	w.date = (calendar_date_t){2, 1, 1};
 	for (int dark = 0; dark <= 1; dark++) {
@@ -322,20 +321,11 @@ int main(int argc, char **argv)
 		check_draw(&state, w, false);
 		w.header_only = true;
 		w.temperature += 100;
-		for (int i = 2; i <= 10; i++) {
+		for (int i = 2; i <= 13; i++) {
 			w.minute++;
 			check_draw(&state, w, false);
 		}
-		w.minute++;
-		check_draw(&state, w, false);
-		w.limit = 1;
-		w.minute++;
-		check_draw(&state, w, false);
-		w.minute++;
-		check_draw(&state, w, false);
-		w.limit = 10;
 	}
-	w.limit = 0;
 	w.ota = true;
 	check_draw(&state, w, false);
 	w.ota = false;

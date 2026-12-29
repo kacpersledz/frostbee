@@ -1,7 +1,10 @@
 # FBE_WD_2 · Weather Display 2
 
-The 4.2-inch SSD1683 panel shows a 400×300 landscape dashboard. The two
-columns show indoor and outdoor temperature and humidity with independent
+FBE_WD_2 uses a **4.2-inch SSD1683 400×300 BWR panel**. Frostbee currently
+renders only black and white. SSD1683 BW panels are neither officially
+supported nor validated.
+
+The two columns show indoor and outdoor temperature and humidity with independent
 outdoor freshness markers. The bottom section shows current pressure,
 its 24-hour change and the full-width history. The five plots use the same
 48 half-hour slots and gaps as [WD_1](FBE_WD_1.md#dashboard).
@@ -47,8 +50,8 @@ P0.29, button on P0.31 and active-low LED on P0.15.
 With the [SDK environment](../README.md#build) active, run from the repository root.
 
 ```sh
-scripts/build dev build-qualified-FBE_WD_2-dev FBE_WD_2
-scripts/build prod build-qualified-FBE_WD_2-prod FBE_WD_2
+scripts/build dev build-FBE_WD_2-dev FBE_WD_2
+scripts/build prod build-FBE_WD_2-prod FBE_WD_2
 ```
 
 Use the selected directory's `frostbee_complete.hex` for [initial SWD
@@ -60,11 +63,17 @@ SDK key is public and suitable only for testing.
 
 ## Full refresh
 
+**WD_2 does not support partial refresh.** RAM strip writes only reduce
+memory usage. They do not update any part of the screen independently.
+Every draw uses fast full refresh (about 10 s) with one standard full
+fallback on error.
+
 All nine standalone diagnostic checks passed on the WeAct Studio BWR
 SSD1683 marked `HINK-E042A07-A3 DEN 2549` (listing 1005008461198386).
 The operator confirmed successive images, erasure, white background,
 black density and wake from deep sleep. No visible abnormalities were
-reported. The ordinary dashboard firmware still needs an on-device check.
+reported. The maintainer also successfully tested the PROD dashboard on hardware
+with the shared GPIO mapping above.
 
 The [driver](../app/src/ssd1683.c) resets high/low/high for 10 ms each,
 waits for idle, sends 12, waits 10 ms and checks idle again. It sets
@@ -87,10 +96,11 @@ Wait up to 30 s for idle per wait. Sleep with 10=03 and wait 100 ms.
 On error retry once from reset with both planes and internal-temperature F7
 (about 19.2 s). A second failure triggers best-effort reset and sleep and
 invalidates the snapshot. BUSY cannot detect an incorrect visible result.
-Clock mode defaults off. Scheduling, header preservation and Zigbee settings
-remain available. `partial_refreshes_before_full` has no effect on WD_2,
-including at zero. Only WD_1 exposes this option in Zigbee2MQTT. Minute updates can consume substantial energy and flash
-the entire display. See [differential refresh research](SSD1683-research.md).
+The minute clock defaults off. During active hours, each changed minute
+flashes the whole panel even though only the header content changes.
+This increases energy consumption. Leave the clock off to minimize draws.
+Only WD_1 exposes `partial_refreshes_before_full`. See the
+[differential refresh research](SSD1683-research.md).
 
 The standalone DEV test uses `SSD1683_DIAGNOSTIC=fast` and a dedicated
 build directory. Keep the verified HEX separate from ordinary builds.
@@ -98,16 +108,8 @@ Run `python3 tests/ssd1683_fast.py` and `sh tests/display.sh` for host checks.
 
 ## Hardware validation
 
-For initial SWD installation from the repository root, stop the loop with
-Ctrl-C if necessary. **Each successful connection can erase the entire
-device including network credentials.** Use only the intended test board.
-
-```sh
-# DEV
-until openocd -f interface/stlink.cfg -f target/nrf52.cfg -c 'init; reset halt; nrf5 mass_erase; program build-qualified-FBE_WD_2-dev/frostbee_complete.hex verify reset exit'; do sleep 5; done
-# PROD
-until openocd -f interface/stlink.cfg -f target/nrf52.cfg -c 'init; reset halt; nrf5 mass_erase; program build-qualified-FBE_WD_2-prod/frostbee_complete.hex verify reset exit'; do sleep 5; done
-```
+Real-device OTA, rollback and power measurements remain outstanding.
+Check acceptance of type 0x0003 and rejection of types 0x0001 and 0x0002.
 
 Open DEV USB CDC with DTR asserted. With valid local time, clock enabled
 and active hours in effect, capture two minute boundaries. A regular sample
@@ -116,8 +118,7 @@ appears, check time sync, active hours, OTA state and submission first.
 For each changed minute expect `fast full`, controls 91 and C7, deep sleep
 and `refresh rc=0`. Capture CS, SCK, MOSI, D/C, RES and BUSY. Check the
 settling interval, orientation, both themes, digit erasure, chart stability,
-manual refresh, quiet hours and OTA. Verify a stored legacy partial limit
-has no effect. Measure energy per draw and sleep current.
+manual refresh, quiet hours and OTA. Measure energy per draw and sleep current.
 Record temperature, supply voltage and photos. Stop on tint, persistent
 digits or contrast loss. Test missing BUSY and SPI errors on the host.
 

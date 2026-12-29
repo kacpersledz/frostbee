@@ -1,17 +1,15 @@
 # FBE_WD_1 · Weather Display 1
 
-This first nRF52840 revision of `FBE_WD_1` measures temperature, relative
-humidity and local atmospheric pressure. It also shows these readings and
-battery charge on e-paper. The maintainer verified the GPIO wiring, UC8253C
-display operation and full refresh on the WeAct 3.7-inch monochrome module.
+FBE_WD_1 uses a **3.7-inch UC8253C 416×240 BW panel**. It displays
+temperature, humidity, local pressure and battery charge. The maintainer
+successfully tested PROD on the WeAct module with the shared GPIO mapping below.
 
 Select `FBE_WD_1` explicitly when [building](../README.md#hardware-selection).
 The [hardware overlay](../app/boards/FBE_WD_1.overlay) selects the BME280.
 
 ## Sensor wiring and PCB
 
-Use a BME280 (a BMP280 lacks humidity). Keep the original ADC divider,
-button and LED connections. Replace the SHT40 on the 100 kHz I²C bus.
+Use a BME280 (a BMP280 lacks humidity). Connect it to the shared 100 kHz I²C bus.
 
 | BME280 | Connection |
 |---|---|
@@ -30,7 +28,7 @@ ADC, application button and LED.
 ## Battery and power
 
 WD uses the [same ADC divider](../README.md#battery-voltage-measurement)
-and a build-time [Espressbee Li-ion curve](https://github.com/qxtno/espressbee-display/blob/main/main/battery.h).
+and a build-time Li-ion curve.
 Interpolation uses the original millivolts and rounds to the nearest Zigbee
 half percent, rounding ties up. Voltage reporting separately rounds to 100 mV.
 
@@ -136,17 +134,16 @@ age of the last usable reply.
 1. Enable `advanced.enable_external_js: true` in Zigbee2MQTT 2.13.0.
    Install [frostbee.js](../zigbee2mqtt/frostbee.js) in `external_converters/`
    and [frostbee-display-extension.mjs](../zigbee2mqtt/frostbee-display-extension.mjs)
-   in `external_extensions/` under the same data directory. Replace both
-   files from this branch even if you installed the earlier snapshot.
+   in `external_extensions/` under the same data directory. Install both files together.
    Restart Zigbee2MQTT. Use only one Frostbee converter.
 2. Set the Zigbee2MQTT host or container timezone, for example
    `TZ=Europe/Warsaw`. In the device's **Settings (specific)**, choose
    the options below. A short press fetches the latest settings and sources.
-3. Reuse the [Espressbee Home Assistant automation](home-assistant-forecast.yaml).
+3. Install the [Frostbee Home Assistant automation](home-assistant-forecast.yaml).
    Include the configured weather entity in its list. Use hourly forecasts
    in °C and mm. Run it manually once. It publishes on Home Assistant
    startup and each hour to the shared broker. Each entity has its own
-   retained message on `espressbee/forecast/<weather_entity>`.
+   retained message on `frostbee/forecast/<weather_entity>`.
 
 | Option | Default | Behavior |
 |---|---|---|
@@ -156,7 +153,7 @@ age of the last usable reply.
 | `active_hours_end` | 22:00 | Exclusive local end. Earlier end times span midnight. Equal times enable all-day operation. |
 | `clock_enabled` | `false` | Set true for a clock and minute draws during active hours. Set false to restore the date-only header and cancel the clock timer. |
 | `dark_mode` | Light | Set true for white on black or false for light. An omitted or invalid value preserves the last valid theme. |
-| `partial_refreshes_before_full` | 10 | Full refresh after this many successful partial draws. Zero disables the periodic full refresh. |
+| `partial_refreshes_before_full` | 10 | WD_1 only. Full refresh after this many successful partial draws. Zero disables the periodic full refresh. |
 
 The clock setting arrives with the existing dashboard exchange, normally
 within ten minutes during active hours. A short press can apply it sooner.
@@ -164,9 +161,10 @@ With the clock off, the normal ten-minute schedule runs without clock
 wakeups. With it on, the display uses synchronized local time to draw
 at minute boundaries. A coincident regular cycle handles both updates.
 Minute-only draws update the header without sampling, changing history,
-reporting or requesting data. All partial draws count toward the full
+reporting or requesting data. On WD_1, all partial draws count toward the full
 refresh limit. With the default limit, ten successful partial draws are
-followed by a full refresh on the next change.
+followed by a full refresh on the next change. Enabling the clock increases
+energy consumption by adding draws between samples. WD_2 performs a [full refresh](FBE_WD_2.md#full-refresh) even for a minute-only change.
 
 Quiet hours suppress regular draws. The device still takes local readings
 and requests outdoor values for new history slots. Theme changes apply on
@@ -181,11 +179,16 @@ of the frame during transfer. Cancellation or failure restores the selected
 layout and resumes scheduling when eligible. Reboot starts with a full
 refresh and waits for Time synchronization before scheduling minutes.
 
+The extension temporarily accepts existing publishers on
+`espressbee/forecast/<weather_entity>`. The newest valid publication wins.
+Frostbee takes precedence on equal timestamps. New installations only need
+permission to publish and subscribe under `frostbee/forecast/`.
+
 ### Forecast troubleshooting
 
-Check the retained topic, for example `espressbee/forecast/weather.forecast_dom`,
+Check the retained topic, for example `frostbee/forecast/weather.forecast_dom`,
 on the same broker used by Zigbee2MQTT. The extension subscribes to
-`espressbee/forecast/+`. Verify that `published_at` is recent and the
+`frostbee/forecast/+`. Verify that `published_at` is recent and the
 `forecast` array contains future hourly `datetime` values with explicit
 offsets. The extension rejects publications two hours old or more than one
 minute in the future. The five columns start at the next whole local hour
@@ -314,7 +317,7 @@ accuracy, real-device OTA operation or physical rollback.
    without sea-level correction.
 2. Confirm a short press delivers all three measurements and both battery
    values. Check the pressure units and change threshold.
-3. Test rejection of a TH offer (`0x0001`) and acceptance of a newer WD
+3. Test rejection of TH and WD_2 offers (`0x0001` and `0x0003`) and acceptance of a newer WD_1
    image (`0x0002`). Trial confirmation requires valid pressure as well as
    temperature, humidity and battery readings. Repeat pairing and OTA on
    [TH hardware](FBE_TH_1.md#hardware-validation) as a regression check.
@@ -343,15 +346,10 @@ Both WD models use this pinout. Route DIN and CLK together on U1 pins 1–2
 and CS, D/C and RES in order on pins 10–12 of the same header. Ground,
 the inherited UART pins and sensor I²C separate the groups. Route BUSY
 to pin 19 on the opposite header. This keeps the 4 MHz lines together
-and leaves the longer trace for a slow input. Rewire older harnesses
-before applying power with this firmware.
+and leaves the longer trace for a slow input.
 
-Use four-wire SPI, mode 0, MSB first, 4 MHz. No MISO. The clock and data
-use pins without the symbol's low-frequency restriction. The common overlay
-already replaces the dongle LED and button on 006 and 106 with 015 and 031.
-WD disables the unused inherited SPI1 pin group (includes 031) when enabling
-SPI. Leave 029, 031, 015, 024 and 100 connected as before. This avoids
-101/102/107, NFC 009/010, SWD, hardware reset and the inherited UART pins.
+Use four-wire SPI, mode 0, MSB first, 4 MHz, without MISO. Both models
+disable SPI1 to keep P0.31 available for the application button.
 
 ### Controller and memory
 
@@ -380,9 +378,8 @@ another full refresh on the next eligible draw.
 The [WeAct sleep loop](https://github.com/WeActStudio/WeActStudio.EpaperModule/blob/496102666f7298b6910fa0ba3e33dcd5d3f01ebb/Example/EpaperModuleTest_RaspberryPi/main.c#L307)
 and [driver](https://github.com/WeActStudio/WeActStudio.EpaperModule/blob/496102666f7298b6910fa0ba3e33dcd5d3f01ebb/Example/EpaperModuleTest_RaspberryPi/epaper/epaper.c#L682)
 write both complete planes. UC8253C A0.6 R07h requires hardware reset on
-wake and R90h with PT_SCAN=1 scans gates outside the window too. As in the
-[Espressbee driver](https://github.com/qxtno/espressbee-display/tree/main/components/uc8253c),
-keep both planes initialized. No verified sequence guarantees safe use of
+wake and R90h with PT_SCAN=1 scans gates outside the window too. Keep both
+planes initialized. No verified sequence guarantees safe use of
 uninitialized RAM outside the window.
 
 The second restoration pass now doubles as the old side of the comparison.
@@ -407,11 +404,6 @@ is allocated. GCC stack reports put the panel update frame at 1048 bytes
 controller update and strip renderer frames gives 2816 bytes PROD and 2864
 DEV on the 4096-byte stack. These subtotals exclude deeper calls. Verify
 the high-water mark on hardware.
-
-Clean builds against the previous PR revision (`f4a9b113`) showed a net
-application payload change of +440 bytes PROD and +208 DEV. Static RAM
-changed by +896 bytes PROD and +1024 DEV. These totals include battery
-and outdoor cache changes.
 
 ADC setup failures are retried on the next
 scheduled or requested battery read. Display updates do not alter Zigbee
@@ -474,10 +466,7 @@ D/C low. No display interrupt is needed between updates.
    operation. Restore wiring and verify recovery. Check pairing, battery and button
    behavior on TH separately.
 
-The operator confirmed boot, pairing, local measurements, date synchronization,
-outdoor readings and dashboard rendering on snapshot `00d58530`. The
-forecast appeared at the next regular ten-minute refresh. Check startup
-timing with a retained forecast and verify the optional clock on hardware.
+Check startup timing with a retained forecast and verify the optional clock on hardware.
 Verify active and quiet hours, theme deferral, source
 changes, stale readings, gaps during a coordinator outage, and retained data
 after software reset. Check partial refresh contrast, display sleep current,

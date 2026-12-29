@@ -22,12 +22,12 @@ async function connect() {
 }
 
 const entity = 'weather.test';
-const topic = 'espressbee/forecast/' + entity;
+const topic = 'frostbee/forecast/' + entity;
 const publisher = await connect();
 const published = Date.now();
 await publisher.publishAsync(topic, JSON.stringify({
     published_at: new Date(published).toISOString(),
-    forecast: [{datetime: new Date(published - published % 3600000 + 3600000).toISOString(), temperature: 21}],
+    forecast: [{datetime: new Date(published - published % 3600000 + 2 * 3600000).toISOString(), temperature: 21}],
 }), {retain: true, qos: 1});
 await publisher.endAsync(true);
 

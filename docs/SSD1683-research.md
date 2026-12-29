@@ -259,9 +259,7 @@ on equivalent A3 hardware showing both write and erase with stable
 unchanged regions. A register-layout confirmation alone would improve
 identification without qualifying a new drive experiment.
 
-## Deferred WD_2 RAM task
+## Production memory use
 
-Recover the roughly 14 KiB static RAM increase from the full framebuffer
-using strip rendering or another bounded transfer. Compare PROD map sizes,
-both plane byte streams, fast-full timing, fallback, sleep and on-panel
-results against the integrated baseline before accepting the change.
+The [production driver](FBE_WD_2.md#full-refresh) reconstructs both planes
+using bounded strips. No full framebuffer or partial waveform is used.

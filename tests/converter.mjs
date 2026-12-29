@@ -61,7 +61,7 @@ const bus = {
     onDeviceMessage: (_, fn) => { assert.equal(receive, undefined); receive = fn; },
     removeListeners() { publish = receive = undefined; },
 };
-const topic = 'espressbee/forecast/weather.forecast_dom';
+const topic = 'frostbee/forecast/weather.forecast_dom';
 const message = JSON.stringify({
     published_at: new Date(now).toISOString(),
     forecast: Array.from({length: 10}, (_, i) => ({
@@ -69,23 +69,29 @@ const message = JSON.stringify({
         condition: 'rainy', temperature: -3.2, precipitation: 0.1,
     })),
 });
+const filters = ['frostbee/forecast/+', 'espressbee/forecast/+'];
+const subscriptions = new Set();
 const mqtt = {
     async subscribe(filter) {
-        assert.equal(filter, 'espressbee/forecast/+');
-        publish({topic, message});
+        assert.ok(filters.includes(filter));
+        subscriptions.add(filter);
+        publish({topic: filter.replace("+", "weather.forecast_dom"), message});
     },
     async unsubscribe(filter) {
-        assert.equal(filter, 'espressbee/forecast/+');
+        assert.ok(filters.includes(filter));
+        subscriptions.delete(filter);
         assert.equal(publish, undefined);
         assert.equal(receive, undefined);
     },
 };
 const ext = new Extension({}, mqtt, {}, null, bus, null, null, null, null, console);
 await ext.start();
+assert.deepEqual(subscriptions, new Set(filters));
 
 const parse = bytes => Zcl.Frame.fromBuffer(0xfc71, Zcl.Header.fromBuffer(bytes), bytes, customClusters);
 async function request(command, ...support) {
     const frame = parse(Buffer.from([0x15, 0xf1, 0xff, 42, command, ...support]));
+    assert.equal(frame.cluster.name, 'frostbeeOutside');
     reply = undefined;
     await receive({device, endpoint, cluster: frame.cluster.name, data: frame.payload,
         type: 'command' + frame.command.name.replace(/^./, c => c.toUpperCase()),
@@ -145,9 +151,15 @@ Date.now = () => now + 2 * 3600000;
 assert.equal((await request(2, 1)).ttl, 0);
 Date.now = () => now;
 assert.equal((await request(2, 1)).ttl, 1800);
+const legacyTopic = 'espressbee/forecast/weather.forecast_dom';
+publish({topic: legacyTopic, message: ''});
+assert.equal((await request(2, 1)).ttl, 1800);
 publish({topic, message: ''});
 assert.equal((await request(2, 1)).ttl, 0);
+publish({topic: legacyTopic, message});
+assert.equal((await request(2, 1)).ttl, 1800);
 await ext.stop();
+assert.equal(subscriptions.size, 0);
 
 // A new process starts with an empty map. Race a device request against
 // retained replay while the subscription is still in progress.
@@ -182,8 +194,8 @@ assert.equal((await request(2, 1)).ttl, 1800);
 await restarted.stop();
 
 // A stalled SUBACK must not collect stale requests or send them after stop.
-let finish;
-const stalled = new Extension({}, {...mqtt, subscribe: () => new Promise(resolve => { finish = resolve; })},
+const finishes = [];
+const stalled = new Extension({}, {...mqtt, subscribe: () => new Promise(resolve => { finishes.push(resolve); })},
     {}, null, bus, null, null, null, null, console);
 const startup = stalled.start();
 for (let i = 0; i < 4; i++) {
@@ -191,7 +203,7 @@ for (let i = 0; i < 4; i++) {
 }
 await stalled.stop();
 reply = undefined;
-finish();
+finishes.forEach(resolve => resolve());
 await startup;
 assert.equal(reply, undefined);
 assert.equal(receive, undefined);
@@ -203,7 +215,7 @@ const rejected = new Extension({}, {...mqtt, async subscribe() { throw new Error
     {}, null, bus, null, null, null, null, {warning: msg => warnings.push(msg), debug() {}});
 device.options.external_sensor = '';
 await rejected.start();
-assert.deepEqual(warnings, ['Forecast subscription failed: denied']);
+assert.deepEqual(warnings, filters.map(filter => `Forecast subscription failed for ${filter}: denied`));
 assert.equal((await request(4, 1, 1)).available, 0);
 assert.equal((await request(2, 1)).ttl, 0);
 publish({topic, message});

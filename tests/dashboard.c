@@ -321,7 +321,13 @@ static void test_entity_and_stale(void)
 	saved->settings = DEFAULT_SETTINGS;
 	saved->settings.source = 5;
 	saved->history = (measurements_t){.pressure_change = INT16_MIN};
+	saved->settings.limit = 42;
 	assert(decode_dashboard(saved, reply_fresh, sizeof(reply_fresh), 1000, &fresh));
+#ifdef FROSTBEE_SSD1683
+	assert(saved->settings.limit == 42); /* Ignore the WD_1 field at bytes 9–10. */
+#else
+	assert(saved->settings.limit == 10);
+#endif
 	assert(fresh == 3 && !saved->outside.stale);
 	saved->forecast.received = 1000;
 	saved->forecast.expires = 4600;

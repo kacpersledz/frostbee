@@ -9,7 +9,7 @@ const optional = (name, type = Zcl.DataType.UINT8, size = 1) => ({name, type,
 const entity = optional("entity", Zcl.DataType.UINT32, 4);
 
 const outside = {
-    name: "espressbeeOutside",
+    name: "frostbeeOutside",
     ID: 0xfc71,
     manufacturerCode: 0xfff1,
     attributes: {},

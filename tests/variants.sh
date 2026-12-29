@@ -41,3 +41,9 @@ SSD1683_DIAGNOSTIC=fast "$root/scripts/build" prod custom FBE_WD_2 && exit 1 || 
 SSD1683_DIAGNOSTIC=1 capture dev "" FBE_WD_2
 grep -Fxq "$tmp/build-FBE_WD_2-diag-dev" args
 if grep -q SSD1683_FAST_FULL args; then exit 1; fi
+SSD1683_DIAGNOSTIC=read capture dev "" FBE_WD_2
+grep -Fxq -- "-Dapp_SSD1683_READ=ON" args
+grep -Fxq -- "-Dapp_CONFIG_SPI=n" args
+for model in FBE_TH_1 FBE_WD_1; do
+    SSD1683_DIAGNOSTIC=read "$root/scripts/build" dev custom "$model" && exit 1 || [[ $? == 2 ]]
+done

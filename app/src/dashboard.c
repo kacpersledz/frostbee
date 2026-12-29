@@ -51,7 +51,9 @@ static void submit(bool force)
 	w->outside = saved->outside.value;
 	w->outside_stale = saved->outside.stale;
 	w->forecast = forecast_valid(&saved->forecast, now) ? saved->forecast.row : (forecast_t){0};
+#ifndef FROSTBEE_SSD1683
 	w->limit = saved->settings.limit;
+#endif
 	w->inverted = saved->settings.dark;
 	w->force = force;
 	w->header_only = false;

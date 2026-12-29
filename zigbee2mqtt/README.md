@@ -26,7 +26,7 @@ advanced:
 
 Zigbee2MQTT 2.13.0 is the validated and supported version for this converter.
 
-### Weather Display 1
+### Weather displays
 
 Install the matching [extension](frostbee-display-extension.mjs) in
 `data/external_extensions/` alongside the converter directory. Restart
@@ -35,8 +35,8 @@ requests for settings, outdoor measurements and forecasts. Set the WD
 device option `clock_enabled` to true for a minute clock during active
 hours. The default is false. WD_2 refreshes the whole panel each minute
 when the clock is active, increasing energy consumption. Only WD_1 exposes
-`partial_refreshes_before_full`. Existing WD_2 values can stay in the
-configuration and have no effect on refresh.
+`partial_refreshes_before_full`. The [Frostbee automation](../docs/home-assistant-forecast.yaml)
+publishes retained forecasts on `frostbee/forecast/<weather_entity>`.
 Changes arrive with the next settings exchange. For the Home Assistant
 add-on, use `/config/zigbee2mqtt/external_extensions/` under the same data
 directory as the converter. [Device options and forecast setup](../docs/FBE_WD_1.md#zigbee2mqtt-and-forecast)
